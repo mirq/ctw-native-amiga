@@ -29,3 +29,4 @@ Read `README.md` here for the build and the status.
   and `ctest` (`cmake -S . -B <dir> -G Ninja -DCMAKE_BUILD_TYPE=Release` then `ctest --test-dir <dir>`).
 - Game data is never committed: not the APK, not anything converted from it.
 - Commits and pushes only when the owner asks.
+- Rebooting the real Amiga (`amiga_reboot`, or the smart-socket power cycle when it does not answer) is always allowed; no need to ask first.

@@ -34,6 +34,7 @@ Rules:
   called done. Test on both the 68000 config and the 68020 config.
 - Note any platform quirk or ACE patch in `docs/platform-specific.md`.
 - No per-frame heap allocation. Measure frame time in beam lines.
+- Rebooting the real Amiga (`amiga_reboot`, or the smart-socket power cycle when it does not answer) is always allowed; no need to ask first.
 
 
 ## Porting protocol
