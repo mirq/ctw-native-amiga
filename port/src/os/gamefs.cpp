@@ -14,7 +14,20 @@ static std::string lower(std::string s) {
 
 bool GameFs::open(const std::string& dataDir) {
     dir_ = dataDir;
-    for (const std::string& rel : Data_List(dataDir)) loose_[lower(rel)] = dataDir + "/" + rel;
+    // The loose-file index is built once per directory and shared: ~50 subsystems open their own GameFs, and each
+    // walk of the data drawer (1509 files) took tens of seconds on an Amiga disk (features/datadir-index-once).
+    static std::map<std::string, std::map<std::string, std::string>> indexed;
+    auto it = indexed.find(dataDir);
+    if (it == indexed.end()) {
+        std::map<std::string, std::string> index;
+        for (const std::string& rel : Data_List(dataDir)) index[lower(rel)] = dataDir + "/" + rel;
+        if (index.empty()) {   // a missing or not yet filled directory is looked at again next time
+            loose_.clear();
+            return wad_.open(dataDir);
+        }
+        it = indexed.emplace(dataDir, std::move(index)).first;
+    }
+    loose_ = it->second;
     return wad_.open(dataDir);
 }
 

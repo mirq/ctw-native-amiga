@@ -97,7 +97,7 @@ LIBS         := -Wl,--start-group $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_eng
 AUDIO_SRC  := src/audio_ahi.cpp
 AUDIO_OBJ  := $(patsubst %,$(BUILD)/amiga/%.o,$(AUDIO_SRC))
 
-TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label
+TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label gamefs_index
 
 .PHONY: all headless game dist hosttest ahitone test link-check clean
 all: $(BUILD)/libctw_engine.a $(BUILD)/libctw_gameplay.a $(BUILD)/GTACTW-headless
@@ -219,11 +219,13 @@ $(BUILD)/tests/%: ../tests/%_test.cpp $(PLATFORM_OBJ) $(HEADLESS_OBJ) $(BUILD)/l
 TESTDIR := $(abspath $(BUILD))/tests/run
 VAMOS_ARGS_datalist := -V ctwtest:$(TESTDIR)
 ARGS_datalist := ctwtest:datalist
+VAMOS_ARGS_gamefs_index := -V ctwtest:$(TESTDIR)
+ARGS_gamefs_index := ctwtest:gamefs_index
 
 test: $(addprefix $(BUILD)/tests/,$(TESTS))
-	@rm -rf $(TESTDIR) && mkdir -p $(TESTDIR)/datalist
+	@rm -rf $(TESTDIR) && mkdir -p $(TESTDIR)/datalist $(TESTDIR)/gamefs_index
 	@for t in $(TESTS); do b=$(BUILD)/tests/$$t; \
-		case $$t in datalist) va="$(VAMOS_ARGS_datalist)"; a="$(ARGS_datalist)";; gl_bridge) va=""; a="";; *) va=""; a="";; esac; \
+		case $$t in datalist) va="$(VAMOS_ARGS_datalist)"; a="$(ARGS_datalist)";; gamefs_index) va="$(VAMOS_ARGS_gamefs_index)"; a="$(ARGS_gamefs_index)";; gl_bridge) va=""; a="";; *) va=""; a="";; esac; \
 		$(VAMOS) -C 68040 -H disable -m 65536 $$va -- $$b $$a > $$b.out 2> $$b.err; rc=$$?; cat $$b.out; \
 		if [ $$rc -ne 0 ]; then echo "$$t: FAILED ($$rc)"; grep -v WARNING $$b.err | tail -5; exit 1; fi; \
 	done
