@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "radar.h"
+#include "os/le.h"
 #include "fixedmath.h"
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@ bool RadarMap::load(const std::vector<uint8_t>& data) {
     if (data.size() < 14) return false;
     uint16_t header[7];
     std::memcpy(header, data.data(), sizeof header);
+    le::fix(header);
     const size_t count = (size_t)header[2] * header[3];
     if (!count || count > (data.size() - 14) / sizeof(uint16_t)) return false;
     originX_ = header[0]; originY_ = header[1];
@@ -21,6 +23,7 @@ bool RadarMap::load(const std::vector<uint8_t>& data) {
     defaultTexture_ = header[6] == 0xffff ? -1 : header[6];
     tiles_.resize(count);
     std::memcpy(tiles_.data(), data.data() + 14, count * sizeof(uint16_t));
+    le::fixn(tiles_.data(), count);
     return true;
 }
 

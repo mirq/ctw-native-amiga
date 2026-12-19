@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "character.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -28,15 +29,11 @@ struct Bytes {
     }
     uint32_t u32(size_t at) const {
         check(at, 4);
-        uint32_t v;
-        memcpy(&v, &data[at], 4);
-        return v;
+        return le::load<uint32_t>(&data[at]);
     }
     uint16_t u16(size_t at) const {
         check(at, 2);
-        uint16_t v;
-        memcpy(&v, &data[at], 2);
-        return v;
+        return le::load<uint16_t>(&data[at]);
     }
     float real(size_t at) const {
         uint32_t v = u32(at);

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "gxt.h"
+#include "os/le.h"
 #include "os/datafile.h"
 #include <cstdio>
 #include <cstring>
@@ -9,18 +10,16 @@
 bool GxtFile::parse(const std::vector<uint8_t>& b) {
     strings_.clear();
     if (b.size() < 8 || memcmp(b.data(), "DS_GXT", 6) != 0) return false;
-    uint16_t n;
-    memcpy(&n, &b[6], 2);
+    uint16_t n = le::load<uint16_t>(&b[6]);
     size_t i = 8;
     strings_.reserve(n);
     for (uint16_t k = 0; k < n; ++k) {
         if (i + 2 > b.size()) return false;
-        uint16_t len;
-        memcpy(&len, &b[i], 2);
+        uint16_t len = le::load<uint16_t>(&b[i]);
         i += 2;
         if (i + (size_t)len * 2 > b.size()) return false;
         std::u16string s(len, u'\0');
-        memcpy(&s[0], &b[i], (size_t)len * 2);
+        for (uint16_t q = 0; q < len; ++q) s[q] = le::load<char16_t>(&b[i + (size_t)q * 2]);
         strings_.push_back(std::move(s));
         i += (size_t)len * 2;
     }

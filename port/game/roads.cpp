@@ -3,6 +3,7 @@
 // See LICENSE in the repository root.
 #include "roads.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include <glad/gl.h>
 #include <cmath>
 #include <cstdio>
@@ -14,11 +15,19 @@ bool RoadNetwork::load(const std::string& dataDir) {
     if (!fs.open(dataDir) || !fs.read("ai.bin", d) || d.size() < 16) return false;
     uint32_t nl, nn, nv, off;
     memcpy(&nl, &d[0], 4); memcpy(&nn, &d[4], 4); memcpy(&nv, &d[8], 4); memcpy(&off, &d[12], 4);
-    if (0x10 + (size_t)nl * 2 > d.size() || off + (size_t)nn * 10 > d.size()) return false;
+    le::fix(nl); le::fix(nn); le::fix(nv); le::fix(off);
+    if (0x10 + (uint64_t)nl * 2 > d.size() || (uint64_t)off + (uint64_t)nn * 10 > d.size()) return false;   // 64-bit: no wrap on 32-bit hosts
     links_.resize(nl);
     memcpy(links_.data(), &d[0x10], (size_t)nl * 2);
+    le::fixn(links_.data(), links_.size());
     nodes_.resize(nn);
-    for (uint32_t i = 0; i < nn; ++i) memcpy(&nodes_[i], &d[off + i * 10], 10);
+    for (uint32_t i = 0; i < nn; ++i) {
+        const uint8_t* p = &d[off + i * 10];   // Node{u16,u16,i16,i16,i8,u8} read field by field
+        Node& n = nodes_[i];
+        n.first = le::load<uint16_t>(p); n.flags = le::load<uint16_t>(p + 2);
+        n.x = le::load<int16_t>(p + 4); n.y = le::load<int16_t>(p + 6);
+        n.z = (int8_t)p[8]; n.cover = p[9];
+    }
     for (Node& n : nodes_)   // drop links that point outside the table
         if (n.first + (n.flags >> 2 & 7) > nl) n.flags &= ~0x1C;
     printf("-=[ AI node data loaded: %u nodes, %u links ]=-\n", nn, nl);

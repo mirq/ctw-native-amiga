@@ -16,6 +16,7 @@
 //     as SS_SinkingCar.bin. If that .bin is absent from the data dir, the cuts are drawn as plain lines and the
 //     missing asset is reported; nothing is fabricated.
 #include "drugvanslashview.h"
+#include "os/le.h"
 
 #include "hud.h"
 #include "gfx/assets.h"
@@ -45,7 +46,7 @@ constexpr int kSlashSprite[drugvanslash::kSlashCount] = {0, 1, 3, 2};
 
 uint16_t tableEntry(const std::vector<uint8_t>& t, int i) {
     uint16_t v = 0;
-    if ((size_t)(i + 1) * 2 <= t.size()) std::memcpy(&v, t.data() + i * 2, 2);
+    if ((size_t)(i + 1) * 2 <= t.size()) v = le::load<uint16_t>(t.data() + i * 2);
     return v;
 }
 

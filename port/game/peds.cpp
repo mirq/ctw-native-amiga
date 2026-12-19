@@ -13,6 +13,7 @@
 #include "fire.h"
 #include "gfx/pedsprites.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -115,9 +116,11 @@ bool Pedestrians::init(const std::string& dataDir) {
     // the weapon. (In memory a record is 48 bytes: the file's +0xC.. are copied to +0x18.)
     uint32_t recOffset;
     memcpy(&recOffset, &d[4], 4);
+    le::fix(recOffset);
     for (int t = 0; t < 20; ++t) {
         uint32_t v;
         memcpy(&v, &d[8 + t * 4], 4);
+        le::fix(v);
         firstRecord_.push_back((uint16_t)v);
     }
     for (size_t o = recOffset; o + 32 <= d.size(); o += 32) {
@@ -127,10 +130,12 @@ bool Pedestrians::init(const std::string& dataDir) {
         r.fireChance = d[o + 0x1E];
         uint32_t enemies, friends;
         memcpy(&enemies,&d[o],4);memcpy(&friends,&d[o+4],4);
+        le::fix(enemies); le::fix(friends);
         if ((size_t)enemies+7<=d.size()) std::copy_n(d.data()+enemies,7,r.enemies.begin());
         if ((size_t)friends+7<=d.size()) std::copy_n(d.data()+friends,7,r.friends.begin());
         uint32_t at;
         memcpy(&at, &d[o + 8], 4);
+        le::fix(at);
         for (size_t k = 0; k < d[o + 0xC] && (size_t)at + 3 * k + 3 <= d.size(); ++k)
             r.reactions.push_back({d[at + 3 * k], d[at + 3 * k + 1], d[at + 3 * k + 2]});
         records_.push_back(std::move(r));

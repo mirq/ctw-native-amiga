@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "loadingscreen.h"
+#include "os/le.h"
 #include "gfx/texload.h"
 #include "os/datafile.h"
 #include "os/dxtbin.h"
@@ -24,9 +25,11 @@ bool LoadingScreen::init(const std::string& dir) {
     if (pak.open(dir + "/game.pak") && pak.read(0, gameDir) && gameDir.size() >= 56) {
         uint16_t directory;
         std::memcpy(&directory, gameDir.data() + 26 * 2, 2);
+        le::fix(directory);
         if (pak.read(directory, backgrounds) && backgrounds.size() >= 88 * 2) {
             uint16_t id;
             std::memcpy(&id, backgrounds.data() + 87 * 2, 2);
+            le::fix(id);
             DxtBin dxt;
             const bool hasDxt = dxt.open(dir + "/dxt.bin");
             TextureLoader loader;

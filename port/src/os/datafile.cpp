@@ -75,7 +75,13 @@ std::vector<std::string> Data_List(const std::string& dir) {
     std::vector<std::string> files;
     std::error_code ec;
     const fs::path root = fs::u8path(dir);
-    for (auto& e : fs::recursive_directory_iterator(root, ec))
-        if (e.is_regular_file(ec)) files.push_back(fs::relative(e.path(), root, ec).generic_u8string());
+    for (auto& e : fs::recursive_directory_iterator(root, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        // fs::relative canonicalises through the filesystem (symlinks resolve as before on the PC); it fails for
+        // AmigaOS volume paths ("PROGDIR:data") and gives an empty name: then the iterator's root/rel lexically
+        fs::path rel = fs::relative(e.path(), root, ec);
+        if (rel.empty()) rel = e.path().lexically_relative(root);
+        files.push_back(rel.generic_u8string());
+    }
     return files;
 }

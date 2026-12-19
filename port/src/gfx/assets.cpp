@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "assets.h"
+#include "os/le.h"
 #include "os/pak.h"
 #include "os/dxtbin.h"
 #include "gfx/texload.h"
@@ -44,28 +45,29 @@ bool Assets_Open(const std::string& dataDir) {
     uint16_t gameDir[28];
     if (g_pak.read(0, directory) && directory.size() >= sizeof gameDir) {
         std::memcpy(gameDir, directory.data(), sizeof gameDir);
+        le::fix(gameDir);
         // cPdaTheme::SetupBG (0x7ab540) reads gGameDir+0x34 (u16 index 26) as the PDA theme texture-id table id.
         g_pdaThemeTableResId = gameDir[26];
         // cAssetManager (gGameDir[9]): u16 texture id, u16 pad, then 26 sprite rects {u16 x, y, w, h}. The resource
         // is padded to whole pages, so its size says nothing about the number of rects.
         const size_t kSprites = 26, kEnd = 4 + kSprites * 8;
         if (g_pak.read(gameDir[9], effects) && effects.size() >= kEnd) {
-            uint16_t texture;
-            std::memcpy(&texture, effects.data(), 2);
+            uint16_t texture = le::load<uint16_t>(effects.data());
             g_effectTexture = texture;
             g_effectRects.resize(kSprites);
             std::memcpy(g_effectRects.data(), effects.data() + 4, kSprites * 8);
+            for (auto& rc : g_effectRects) le::fixn(rc.data(), 4);
         }
         // cAssetManager::LoadAssets loads 0x14C bytes of gGameDir[12] at +0xF0: the pickup sheet's texture id, u16 pad
         // and 41 rects, one per ePickupTexture (cBasePickup::ManagedRender, RenderWorldScaleCamAligned's sheet).
         std::vector<uint8_t> pickups;
         const size_t kPickups = 41, kPickupEnd = 4 + kPickups * 8;
         if (g_pak.read(gameDir[12], pickups) && pickups.size() >= kPickupEnd) {
-            uint16_t texture;
-            std::memcpy(&texture, pickups.data(), 2);
+            uint16_t texture = le::load<uint16_t>(pickups.data());
             g_pickupTexture = texture;
             g_pickupRects.resize(kPickups);
             std::memcpy(g_pickupRects.data(), pickups.data() + 4, kPickups * 8);
+            for (auto& rc : g_pickupRects) le::fixn(rc.data(), 4);
         }
     }
     bool dxt = g_dxt.open(dataDir + "/dxt.bin");

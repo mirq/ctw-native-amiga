@@ -3,6 +3,7 @@
 // See LICENSE in the repository root.
 #include "sound.h"
 #include "game.h"
+#include "os/le.h"
 #include "cargens.h"   // Rand32Critical
 #include "audio/audio.h"
 #include "os/gamefs.h"
@@ -34,9 +35,14 @@ bool Sound::Bank::load(GameFs& fs, const char* name) {
     if (!fs.read(std::string(name) + ".bin", data) || data.size() < 4) return false;
     uint32_t n;
     memcpy(&n, data.data(), 4);
-    if (4 + (size_t)n * 12 > data.size()) return false;
+    le::fix(n);
+    if (4 + (uint64_t)n * 12 > data.size()) return false;   // 64-bit: no wrap on 32-bit hosts
     entries.resize(n);
-    memcpy(entries.data(), &data[4], (size_t)n * 12);
+    for (uint32_t i = 0; i < n; ++i) {   // Entry{u32 offset,size,rate}
+        const uint8_t* p = &data[4 + (size_t)i * 12];
+        entries[i].offset = le::load<uint32_t>(p); entries[i].size = le::load<uint32_t>(p + 4);
+        entries[i].rate = le::load<uint32_t>(p + 8);
+    }
     return true;
 }
 
@@ -46,6 +52,7 @@ bool Sound::Bank::sample(int i, const uint8_t*& pcm, uint32_t& len, uint32_t& ra
     if (off + 0x20 > data.size()) return false;
     memcpy(&len, &data[off + 4], 4);
     memcpy(&rate, &data[off + 0x14], 4);
+    le::fix(len); le::fix(rate);
     if (off + 0x20 + (size_t)len > data.size()) len = (uint32_t)(data.size() - off - 0x20);
     pcm = &data[off + 0x20];
     return len > 0;

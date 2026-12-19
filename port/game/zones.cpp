@@ -3,6 +3,7 @@
 // See LICENSE in the repository root.
 #include "zones.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include "os/gamefs.h"
 #include <algorithm>
 #include <cstring>
@@ -19,12 +20,15 @@ bool NavigationTables::load(const std::string& path) {
     uint32_t navCount = 0, islandCount = 0;
     if (!Data_ReadAll(path, bytes) || bytes.size() < 16 || std::memcmp(bytes.data(), "CTWNAV1", 8)) return false;
     std::memcpy(&navCount, bytes.data() + 8, 4); std::memcpy(&islandCount, bytes.data() + 12, 4);
+    le::fix(navCount); le::fix(islandCount);
     if (!navCount || navCount > 4096 || !islandCount || islandCount > 256 ||
         bytes.size() != 16 + (size_t)navCount * 12 + (size_t)islandCount * 12) return false;
     NavigationTables next;
     next.navigation.resize(navCount); next.islands.resize(islandCount);
     std::memcpy(next.navigation.data(), bytes.data() + 16, (size_t)navCount * 12);
     std::memcpy(next.islands.data(), bytes.data() + 16 + (size_t)navCount * 12, (size_t)islandCount * 12);
+    for (auto& row : next.navigation) le::fix(row.text);
+    for (auto& row : next.islands) le::fix(row.island);
     for (const auto& row : next.navigation)
         if (!row.name[0] || row.affluence > 3 || row.noPopulationBleed > 1) return false;
     for (const auto& row : next.islands) if (!row.name[0] || row.island > 255) return false;
@@ -41,6 +45,7 @@ bool ZoneManager::Geometry::load(const std::vector<uint8_t>& bytes) {
         Rectangle r{}; r.name = nameOf((const char*)record);
         std::memcpy(&r.x0, record + 8, 2); std::memcpy(&r.y0, record + 10, 2);
         std::memcpy(&r.x1, record + 12, 2); std::memcpy(&r.y1, record + 14, 2);
+        le::fix(r.x0); le::fix(r.y0); le::fix(r.x1); le::fix(r.y1);
         if (r.name.empty() || r.x0 > r.x1 || r.y0 > r.y1) { rectangles.clear(); return false; }
         rectangles.push_back(std::move(r));
     }

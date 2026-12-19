@@ -24,6 +24,7 @@ public:
 
 private:
     struct Entry { uint32_t hash, offset, size; };
+    static_assert(sizeof(Entry) == 12, "rom.toc record");
     const Entry* find(const char* name) const;
     std::vector<Entry> toc_;
     mutable DataFile file_;

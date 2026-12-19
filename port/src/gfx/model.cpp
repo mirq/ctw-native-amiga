@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "model.h"
+#include "os/le.h"
 #include <cstring>
 
 bool Model::parse(const std::vector<uint8_t>& b) {
@@ -9,20 +10,22 @@ bool Model::parse(const std::vector<uint8_t>& b) {
     batches.clear();
     nodes.clear();
     if (b.size() < 0x30 || b[0] != 'M' || b[1] != 'G') return false;
-    uint16_t A, D;
-    memcpy(&A, &b[2], 2);
-    memcpy(&D, &b[6], 2);
+    uint16_t A = le::load<uint16_t>(&b[2]), D = le::load<uint16_t>(&b[6]);
     uint8_t B = b[4], C = b[5];
     size_t need = 16 + (size_t)B * 32 + (size_t)D * 16 + (size_t)C * 12 + (size_t)A * 192;
     if (b.size() < need || B == 0) return false;
 
     int32_t bb[6];
     memcpy(bb, &b[0x10], sizeof bb);
+    le::fix(bb);
     for (int i = 0; i < 3; ++i) { bboxMin[i] = bb[i] / 4096.f; bboxMax[i] = bb[3 + i] / 4096.f; }
-    memcpy(&scale, &b[0x10 + 24], 4);
+    scale = le::load<float>(&b[0x10 + 24]);
 
     verts.resize(D);
     memcpy(verts.data(), &b[0x30], (size_t)D * 16);
+    for (ModelVertex& v : verts) {   // 8 x int16, little-endian
+        le::fix(v.x); le::fix(v.y); le::fix(v.z); le::fix(v.nx); le::fix(v.ny); le::fix(v.nz); le::fix(v.u); le::fix(v.v);
+    }
 
     size_t no = 0x30 + (size_t)D * 16;
     NodeMatrix ident{};
@@ -34,6 +37,8 @@ bool Model::parse(const std::vector<uint8_t>& b) {
         int32_t tr[3];
         memcpy(rot, n, 18);
         memcpy(tr, n + 20, 12);
+        le::fix(rot);
+        le::fix(tr);
         NodeMatrix m;
         m.parent = (int8_t)n[18];
         for (int r = 0; r < 3; ++r)
@@ -63,10 +68,10 @@ bool Model::parse(const std::vector<uint8_t>& b) {
     for (uint8_t k = 0; k < C; ++k) {
         const uint8_t* r = &b[ro + 12 * (size_t)k];
         ModelBatch mb;
-        memcpy(&mb.texture, r, 2);
-        memcpy(&mb.count, r + 2, 2);
+        mb.texture = le::load<uint16_t>(r);
+        mb.count = le::load<uint16_t>(r + 2);
         mb.flags = r[4]; mb.node = r[5]; mb.alpha = r[6]; mb.unk = r[7];
-        memcpy(&mb.mask, r + 8, 4);
+        mb.mask = le::load<uint32_t>(r + 8);
         mb.firstVertex = first;
         first += mb.count;
         if (first > D || mb.node >= nodes.size()) return false;   // counts must partition the vertex array

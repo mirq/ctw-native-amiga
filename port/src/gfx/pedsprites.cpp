@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "pedsprites.h"
+#include "os/le.h"
 #include <utility>
 #include "gfx/assets.h"
 #include "os/pak.h"
@@ -17,20 +18,20 @@ bool PedSprites::init() {
     uint16_t gd[28];
     if (!Assets_Pak().read(0, dir) || dir.size() < sizeof gd) return false;
     memcpy(gd, dir.data(), sizeof gd);
+    le::fix(gd);
     if (!Assets_Pak().read(gd[7], anims_) || !Assets_Pak().read(gd[8], palettes_)) { anims_.clear(); return false; }
     return true;
 }
 
 const uint8_t* PedSprites::animData(int anim) const {
     if (anim < 0 || anim >= 0x226 || (size_t)(anim + 2) * 2 > anims_.size()) return nullptr;
-    uint16_t off;
-    memcpy(&off, &anims_[(size_t)(anim + 1) * 2], 2);
+    const uint16_t off = le::load<uint16_t>(&anims_[(size_t)(anim + 1) * 2]);
     if ((size_t)off * 4 + 8 > anims_.size()) return nullptr;
     return &anims_[(size_t)off * 4];
 }
 
-int PedSprites::numFrames(int anim) const { const uint8_t* a = animData(anim); uint16_t n = 0; if (a) memcpy(&n, a, 2); return n; }
-int PedSprites::rate(int anim) const { const uint8_t* a = animData(anim); int16_t r = 0; if (a) memcpy(&r, a + 2, 2); return r; }
+int PedSprites::numFrames(int anim) const { const uint8_t* a = animData(anim); return a ? le::load<uint16_t>(a) : 0; }
+int PedSprites::rate(int anim) const { const uint8_t* a = animData(anim); return a ? le::load<int16_t>(a + 2) : 0; }
 bool PedSprites::oneShot(int anim) const { const uint8_t* a = animData(anim); return a && (a[6] & 1); }
 
 int PedSprites::advance(int anim, int frame, int step) const {
@@ -91,9 +92,7 @@ void PedSprites::draw(const float pos[3], float heading, int anim, int frame, in
                       const PedLight* light, bool flip, int parts) const {
     const uint8_t* a = animData(anim);
     if (!a) return;
-    uint16_t nFrames, angleAdj;
-    memcpy(&nFrames, a, 2);
-    memcpy(&angleAdj, a + 4, 2);
+    const uint16_t nFrames = le::load<uint16_t>(a), angleAdj = le::load<uint16_t>(a + 4);
     int body = a[6] >> 4, nc = a[7];
     int f = frame >> 8;
     if (nFrames == 0 || nc == 0) return;
@@ -117,9 +116,8 @@ void PedSprites::draw(const float pos[3], float heading, int anim, int frame, in
 
     for (int c = nc - 1; c >= last; --c) {
         const uint8_t* L = a + 8 + ((size_t)f * nc + c) * 12;
-        uint16_t tex, u, v, w, h;
-        memcpy(&tex, L, 2);
-        memcpy(&u, L + 4, 2); memcpy(&v, L + 6, 2); memcpy(&w, L + 8, 2); memcpy(&h, L + 10, 2);
+        const uint16_t tex = le::load<uint16_t>(L), u = le::load<uint16_t>(L + 4), v = le::load<uint16_t>(L + 6),
+                       w = le::load<uint16_t>(L + 8), h = le::load<uint16_t>(L + 10);
         if (!w || !h) continue;
         int tw, th;
         GLuint gl = Assets_Texture(tex);
@@ -131,7 +129,7 @@ void PedSprites::draw(const float pos[3], float heading, int anim, int frame, in
         int pal = groupA ? palA : palB;
         uint16_t col = 0x7FFF;
         size_t pi = (size_t)pal * 32 + (size_t)Assets_RenderTables().layerSlot[body & 3][c % 6] * 2;
-        if (pi + 2 <= palettes_.size()) memcpy(&col, &palettes_[pi], 2);
+        if (pi + 2 <= palettes_.size()) col = le::load<uint16_t>(&palettes_[pi]);
         float z = pos[2] + (groupA ? zA : zB) + kLayerStep * c;
         float bx = pos[0] + side * rx + fwd * fx, by = pos[1] + side * ry + fwd * fy;
         float u0 = (float)u / tw, u1 = (float)(u + w) / tw, v0 = (float)v / th, v1 = (float)(v + h) / th;

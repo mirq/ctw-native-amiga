@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "sinkingcar.h"
+#include "os/le.h"
 #include "hud.h"
 #include "random.h"
 #include "gfx/assets.h"
@@ -35,7 +36,7 @@ constexpr int kBubbleSfx[5] = {0x159, 0x15A, 0x15B, 0x15C, 0x15D};   // gBubbleS
 
 uint16_t tableEntry(const std::vector<uint8_t>& t, int i) {
     uint16_t v = 0;
-    if ((size_t)(i + 1) * 2 <= t.size()) std::memcpy(&v, t.data() + i * 2, 2);
+    if ((size_t)(i + 1) * 2 <= t.size()) v = le::load<uint16_t>(t.data() + i * 2);
     return v;
 }
 

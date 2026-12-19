@@ -4,6 +4,7 @@
 #include "safehouse.h"
 #include "game.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include "os/os.h"
 #include <algorithm>
 #include <cstring>
@@ -75,6 +76,11 @@ bool Safehouses::load(const std::vector<uint8_t>& bytes) {
     if (!placement && (bytes.size() != 2040 || std::memcmp(bytes.data(), "CTWSH002", 8))) return false;
     Info entries[21];
     std::memcpy(entries, bytes.data()+8, sizeof entries);
+    for (Info& e : entries) {
+        le::fix(e.marker); le::fix(e.heading); le::fix(e.delivery); le::fix(e.deliveryHeading); le::fix(e.sign);
+        le::fix(e.signHeading); le::fix(e.price); le::fix(e.index); le::fix(e.status); le::fix(e.garage);
+        le::fix(e.type); le::fix(e.secluded);
+    }
     for (int i = 0; i < 21; ++i)
         if (entries[i].index != i || entries[i].status < 1 || entries[i].status > 3 || entries[i].secluded > 1)
             return false;
@@ -83,8 +89,9 @@ bool Safehouses::load(const std::vector<uint8_t>& bytes) {
     std::memcpy(doorHeading_, bytes.data()+1940, sizeof doorHeading_);
     std::memcpy(saleOffset_, bytes.data()+2024, sizeof saleOffset_);
     std::memcpy(doorOffset_, bytes.data()+2032, sizeof doorOffset_);
+    le::fix(doorPos_); le::fix(doorHeading_); le::fix(saleOffset_); le::fix(doorOffset_);
     placementLoaded_ = placement;
-    if (placement) std::memcpy(placementOffset_, bytes.data()+2040, sizeof placementOffset_);
+    if (placement) { std::memcpy(placementOffset_, bytes.data()+2040, sizeof placementOffset_); le::fix(placementOffset_); }
     count_ = 21; loaded_ = true;
     reset();
     return true;

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "hotwiring.h"
+#include "os/le.h"
 #include "hud.h"
 #include "gfx/assets.h"
 #include "os/gamefs.h"
@@ -21,7 +22,7 @@ constexpr float kExitX = 0x2C0, kExitY = 0x1E8;                              // 
 
 uint16_t tableEntry(const std::vector<uint8_t>& t, int i) {
     uint16_t v = 0;
-    if ((size_t)(i + 1) * 2 <= t.size()) std::memcpy(&v, t.data() + i * 2, 2);
+    if ((size_t)(i + 1) * 2 <= t.size()) v = le::load<uint16_t>(t.data() + i * 2);
     return v;
 }
 

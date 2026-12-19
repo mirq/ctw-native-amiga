@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "vehicle.h"
+#include "os/le.h"
 #include "lookups.h"
 #include "gfx/assets.h"
 #include "gfx/model.h"
@@ -45,9 +46,11 @@ bool LoadVehicleInfos(std::vector<VehicleInfo>& out) {
     uint16_t gd[28];
     if (!Assets_Pak().read(0, dir) || dir.size() < sizeof gd) return false;
     memcpy(gd, dir.data(), sizeof gd);
+    le::fix(gd);
     if (!Assets_Pak().read(gd[4], d) || d.size() < 4) return false;   // gGameDir[4] = 1994
     uint32_t n;
     memcpy(&n, d.data(), 4);
+    le::fix(n);
     if (n > (d.size() - 4) / 0x138) return false;
     out.resize(n);
     for (uint32_t i = 0; i < n; ++i) memcpy(out[i].raw, &d[4 + i * 0x138], 0x138);
@@ -60,6 +63,7 @@ bool LoadVehiclePalettes(std::vector<uint8_t>& out) {   // cVehicleInfoManager::
     out.clear();
     if (!Assets_Pak().read(0, dir) || dir.size() < sizeof gd) return false;
     memcpy(gd, dir.data(), sizeof gd);
+    le::fix(gd);
     return Assets_Pak().read(gd[5], out) && !out.empty();
 }
 

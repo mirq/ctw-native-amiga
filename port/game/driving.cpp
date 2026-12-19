@@ -3,6 +3,7 @@
 // See LICENSE in the repository root.
 #include "driving.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include "random.h"
 #include <algorithm>
 #include <cmath>
@@ -53,16 +54,20 @@ bool DrivingProps::load(const std::string& path) {
     std::memcpy(reverseFirst_,data.data()+offset,sizeof reverseFirst_);offset+=sizeof reverseFirst_;
     std::memcpy(reverseSecond_,data.data()+offset,sizeof reverseSecond_);offset+=sizeof reverseSecond_;
     std::memcpy(reverseSteering_,data.data()+offset,sizeof reverseSteering_);offset+=sizeof reverseSteering_;
+    le::fix(reverseFirst_); le::fix(reverseSecond_); le::fix(reverseSteering_);   // (values_ are bytes)
     if (version3) {
         std::memcpy(pursuitOffsets_,data.data()+offset,sizeof pursuitOffsets_);offset+=sizeof pursuitOffsets_;
         std::memcpy(pursuitNext_,data.data()+offset,sizeof pursuitNext_);offset+=sizeof pursuitNext_;
         std::memcpy(pursuitRemap_,data.data()+offset,sizeof pursuitRemap_);offset+=sizeof pursuitRemap_;
         std::memcpy(speedValues_,data.data()+offset,sizeof speedValues_);offset+=sizeof speedValues_;
+        le::fix(pursuitOffsets_); le::fix(pursuitNext_); le::fix(pursuitRemap_); le::fix(speedValues_);
         if (version4) {
             std::memcpy(collisionDamage_,data.data()+offset,sizeof collisionDamage_);offset+=sizeof collisionDamage_;
             std::memcpy(wayPoints_,data.data()+offset,sizeof wayPoints_);offset+=sizeof wayPoints_;
+            le::fix(collisionDamage_); le::fix(wayPoints_);
             int32_t terminator;
             std::memcpy(&terminator,data.data()+offset,4);
+            le::fix(terminator);
             if (terminator!=-0x1000) return false;   // (GetClosest stops at this x)
             version4_=true;
         }

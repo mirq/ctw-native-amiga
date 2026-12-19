@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "props.h"
+#include "os/le.h"
 #include "gfx/assets.h"
 #include "os/pak.h"
 #include <glad/gl.h>
@@ -23,13 +24,14 @@ bool PropLibrary::load() {
     uint16_t gd[28];
     if (!Assets_Pak().read(0, dir) || dir.size() < sizeof gd) return false;
     memcpy(gd, dir.data(), sizeof gd);
+    le::fix(gd);
     if (!Assets_Pak().read(gd[16], d)) return false;
     size_t o = 0;
-    auto u32 = [&](size_t at) { uint32_t v = 0; if (at + 4 <= d.size()) memcpy(&v, &d[at], 4); return v; };
+    auto u32 = [&](size_t at) { uint32_t v = 0; if (at + 4 <= d.size()) v = le::load<uint32_t>(&d[at]); return v; };
     while (o + 8 <= d.size() && u32(o) != 0xDEADBEEFu) {
         Def def;
-        memcpy(&def.model, &d[o], 2);
-        memcpy(&def.broken, &d[o + 2], 2);
+        def.model = le::load<uint16_t>(&d[o]);
+        def.broken = le::load<uint16_t>(&d[o + 2]);
         def.kind = (int8_t)d[o + 6];
         const int n = d[o + 7];
         o += 8;
@@ -38,6 +40,7 @@ bool PropLibrary::load() {
             static const int kSize[7] = {0, 0x1C, 0x18, 0x14, 0x10, 0x10, 0x10};
             if (s.type < 1 || s.type > 6 || o + kSize[s.type] > d.size()) return false;
             memcpy(s.v, &d[o + 4], std::min<size_t>(kSize[s.type] - 4, sizeof s.v));
+            le::fix(s.v);
             def.shapes.push_back(s);
             o += kSize[s.type];
         }
@@ -47,26 +50,23 @@ bool PropLibrary::load() {
     if (Assets_Pak().read(gd[19], d))
         for (size_t at = 0; at + 28 <= d.size(); at += 28) {
             Light l;
-            memcpy(&l.prop, &d[at], 2);
+            l.prop = le::load<uint16_t>(&d[at]);
             if (l.prop == 0xBEEF || l.prop >= defs_.size()) break;
             l.type = d[at + 2];
             memcpy(l.offset, &d[at + 4], 12);
-            memcpy(&l.size, &d[at + 16], 4);
-            uint32_t colour;
-            memcpy(&colour, &d[at + 20], 4);
+            le::fix(l.offset);
+            l.size = le::load<int32_t>(&d[at + 16]);
+            uint32_t colour = le::load<uint32_t>(&d[at + 20]);
             l.colour = (uint16_t)colour;
             lights_.push_back(l);
         }
     d.clear();
     if (Assets_Pak().read(gd[17], d))
         for (size_t at = 0; at + 16 <= d.size(); at += 16) {
-            uint16_t end;
-            memcpy(&end, &d[at + 14], 2);
+            uint16_t end = le::load<uint16_t>(&d[at + 14]);
             if (end != 0xDEAD) break;
-            int16_t smash, uproot, mass;
-            memcpy(&mass, &d[at + 8], 2);
-            memcpy(&smash, &d[at + 10], 2);
-            memcpy(&uproot, &d[at + 12], 2);
+            int16_t mass = le::load<int16_t>(&d[at + 8]), smash = le::load<int16_t>(&d[at + 10]),
+                    uproot = le::load<int16_t>(&d[at + 12]);
             kinds_.push_back({d[at], d[at + 2], smash / 4096.f, uproot / 4096.f, d[at + 1], mass,
                               d[at + 7] != 0, d[at + 3] != 0, d[at + 4] != 0, d[at + 5] != 0});
         }

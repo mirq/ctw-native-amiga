@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "sniper.h"
+#include "os/le.h"
 #include "damage.h"
 #include "fixedmath.h"
 #include "game.h"
@@ -32,6 +33,7 @@ const Model* scopeModel() {
     uint16_t gd[28];
     if (!Assets_Pak().read(0, dir) || dir.size() < sizeof gd) return nullptr;
     std::memcpy(gd, dir.data(), sizeof gd);
+    le::fix(gd);
     if (!Assets_Pak().read(gd[11], d) || d.size() < 12) return nullptr;
     const uint16_t id = (uint16_t)(d[10] | d[11] << 8);
     if (id == 0xFFFF) return nullptr;

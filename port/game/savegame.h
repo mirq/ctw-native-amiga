@@ -26,6 +26,13 @@ struct StatsData;
 // (SaveGameImpl::TryAutoLoad from CScriptMain::Setup). Not ported: the replay's soft save (slot 4), the trade, email
 // and garage data the port has no game for (they keep what the slot held), and sSaveGameData::FixUpTextIds (a save
 // of this version has nothing to fix up).
+struct StatsData;
+// The stats section of a slot: StatsData's fields little-endian at their packed offsets, 0xFC bytes (SaveStats_ToBytes
+// writes exactly those and leaves the rest of the section as it was).
+constexpr int kSaveStatsBytes = 0xFC;
+void SaveStats_FromBytes(StatsData& s, const uint8_t* p);
+void SaveStats_ToBytes(uint8_t* p, const StatsData& s);
+
 class SaveGame {
 public:
     static constexpr int kSize = 0xDB0, kCode = 0x44, kStats = 0x1D8, kScript = 0x478;

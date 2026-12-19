@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "projectiles.h"
+#include "os/le.h"
 #include "damage.h"
 #include "taser.h"
 #include "fixedmath.h"
@@ -147,6 +148,7 @@ void Projectiles::loadModels() const {
     uint16_t gd[28];
     if (!Assets_Pak().read(0, dir) || dir.size() < sizeof gd) return;
     memcpy(gd, dir.data(), sizeof gd);
+    le::fix(gd);
     if (!Assets_Pak().read(gd[11], d) || d.size() < 8) return;
     for (int i = 0; i < 3; ++i) self->models_[i] = (uint16_t)(d[2 + 2 * i] | d[3 + 2 * i] << 8);
 }

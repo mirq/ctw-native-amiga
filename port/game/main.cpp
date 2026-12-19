@@ -9,6 +9,7 @@
 #include "intro.h"
 #include "hud.h"
 #include "plugins.h"
+#include "os/le.h"
 #include "os/os.h"
 #include "audio/audio.h"
 #include "os/license.h"
@@ -36,6 +37,7 @@ static bool saveBmp(const char* path) {
     unsigned char bf[54] = {'B', 'M'};
     unsigned fileSize = 54 + (unsigned)px.size(), off = 54, dib = 40;
     short planes = 1, bpp = 24;
+    le::fix(fileSize); le::fix(off); le::fix(dib); le::fix(W); le::fix(H); le::fix(planes); le::fix(bpp);   // BMP is little-endian
     memcpy(bf + 2, &fileSize, 4); memcpy(bf + 10, &off, 4); memcpy(bf + 14, &dib, 4);
     memcpy(bf + 18, &W, 4); memcpy(bf + 22, &H, 4); memcpy(bf + 26, &planes, 2); memcpy(bf + 28, &bpp, 2);
     fwrite(bf, 1, 54, f);

@@ -19,6 +19,7 @@
 #include <vector>
 
 struct ModelVertex { int16_t x, y, z, nx, ny, nz, u, v; };
+static_assert(sizeof(ModelVertex) == 16, "model vertex record");
 
 struct ModelBatch {
     uint16_t texture, count;

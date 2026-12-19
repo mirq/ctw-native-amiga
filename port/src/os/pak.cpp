@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "pak.h"
+#include "os/le.h"
 #include <cstring>
 
 
@@ -11,6 +12,7 @@ bool Pak::open(const std::string& path) {
     if (file_.read(head.data(), head.size()) != head.size()) return false;
     uint32_t v[6];
     memcpy(v, head.data(), sizeof v);
+    le::fix(v);
     seg1_ = v[1]; seg2_ = v[2]; seg3_ = v[3]; count_ = v[4]; endPage_ = v[5];
     if (count_ == 0 || count_ > 0x10000) return false;
     // Header buffer size as computed by cResourceManager::Init; everything past the first page is at the file tail.
@@ -27,6 +29,7 @@ bool Pak::open(const std::string& path) {
     if (need > head.size()) return false;
     table_.resize(count_ + 1);
     memcpy(table_.data(), head.data() + 0x18, (size_t)count_ * 2);
+    le::fixn(table_.data(), count_);
     table_[count_] = (uint16_t)endPage_;   // the game stores the end page as the final entry too
     return true;
 }

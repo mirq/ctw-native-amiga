@@ -91,6 +91,8 @@ public:
     struct Box { int32_t cx, cy, cz, hx, hy, hz; int16_t angle; uint16_t flags; };   // CCollisionBox (28 bytes)
     struct Cyl { int32_t x, y, z, r, h, pad; };                                       // CCollisionCylinder
     struct Tri { int32_t p[3]; uint8_t v[3]; uint8_t radius; int16_t n[3]; int16_t en[3][3]; };   // SCollisionTriangle
+    // Read in bulk from the collision file: the layouts must match on every host (m68k aligns to 2 bytes)
+    static_assert(sizeof(Box) == 28 && sizeof(Cyl) == 24 && sizeof(Tri) == 40, "collision records");
     struct TriRef { const Tri* tri; const int32_t* verts; };                         // sTriangleWithVerts
 
     // Shapes within radius, including neighbouring placement cells. Dynamic props are not duplicated across

@@ -4,6 +4,8 @@
 #include "lookups.h"
 #include <cstring>
 #include "os/datafile.h"
+#include "os/le.h"
+#include <type_traits>
 #include <sstream>
 
 namespace {
@@ -15,6 +17,44 @@ bool magic(std::istream& file, const char* expected) {
     return read(file, header, sizeof header) && std::memcmp(header, expected, sizeof header) == 0;
 }
 bool end(std::istream& file) { return file.peek() == std::istream::traits_type::eof(); }
+// Everything below is read raw from little-endian files; put it in host order right after the read.
+using Station = RadioTables::Station;
+using Point = RestartTables::Point;
+void fixStruct(ZoneSetup& z) {
+    le::fix(z.night); le::fix(z.profile); le::fix(z.pedMakeup); le::fix(z.vehMakeup);
+    le::fix(z.pedDensity); le::fix(z.carDensity); le::fix(z.sex); le::fix(z.flag);
+}
+void fixStruct(EventInfo& e) { le::fix(e.bank); le::fix(e.mode); le::fix(e.sfx); }
+void fixStruct(GearSound& g) {
+    le::fix(g.horn); le::fix(g.horn2); le::fix(g.drive); le::fix(g.idle); le::fix(g.start); le::fix(g.pad);
+    le::fix(g.bank); le::fix(g.thr); le::fix(g.pitch); le::fix(g.vol);
+}
+void fixStruct(SoundTables::PropSfx& p) { le::fix(p.sample); }
+void fixStruct(SoundTables::HornStep& h) { le::fix(h.frames); }
+void fixStruct(PedCommentTables::Range& r) { le::fix(r.first); le::fix(r.count); }
+void fixStruct(PedCommentTables::Timing& t) {
+    le::fix(t.ownGap); le::fix(t.randomGap); le::fix(t.repeatGap); le::fix(t.reserved);
+    le::fix(t.peerGap); le::fix(t.reserved2); le::fix(t.nextAllowed);
+}
+void fixStruct(WantedTables::Level& l) { le::fix(l.threshold); }
+void fixStruct(WeaponInfo& w) {
+    le::fix(w.aimClass); le::fix(w.maxAmmo); le::fix(w.clip); le::fix(w.pickupAmmo); le::fix(w.damage);
+    le::fix(w.fireDelay); le::fix(w.reloadTime); le::fix(w.range); le::fix(w.spread); le::fix(w.textId);
+    le::fix(w.slot); le::fix(w.effect); le::fix(w.scale); le::fix(w.rank);
+}
+void fixStruct(Point& p) { le::fix(p.pos); le::fix(p.heading); }
+void fixStruct(std::array<int32_t, 12>& a) { le::fixn(a.data(), a.size()); }
+template <class T> void fixAny(T& v) {
+    if constexpr (std::is_array<T>::value) for (auto& e : v) fixAny(e);
+    else if constexpr (std::is_class<T>::value) fixStruct(v);
+    else le::fix(v);
+}
+// A scalar, or an array of scalars or of the structs above, read whole.
+template <class T> bool rd(std::istream& file, T& target) {
+    if (!read(file, &target, sizeof target)) return false;
+    fixAny(target);
+    return true;
+}
 std::istringstream openTable(const std::string& path) {
     std::vector<uint8_t> bytes;
     Data_ReadAll(path, bytes);   // a missing file gives an empty stream, which fails the magic check
@@ -32,13 +72,15 @@ bool PopulationTables::load(const std::string& path) {
     profiles.clear();
     std::istringstream file = openTable(path);
     uint32_t zoneCount, profileCount;
-    if (!magic(file, "CTWZONE1") || !read(file, &zoneCount, 4) || !read(file, &profileCount, 4) ||
+    if (!magic(file, "CTWZONE1") || !rd(file, zoneCount) || !rd(file, profileCount) ||
             !zoneCount || zoneCount > 4096 || !profileCount || profileCount > 256) return false;
     PopulationTables next;
     next.zones.resize(zoneCount);
     next.profiles.resize(profileCount);
     if (!read(file, next.zones.data(), next.zones.size() * sizeof(ZoneSetup)) ||
             !read(file, next.profiles.data(), next.profiles.size() * sizeof(next.profiles[0])) || !end(file)) return false;
+    for (ZoneSetup& zone : next.zones) fixStruct(zone);
+    for (auto& profile : next.profiles) fixStruct(profile);
     for (const ZoneSetup& zone : next.zones)
         if (!zone.name[0] || zone.night < 0 || zone.night > 1 || zone.profile < 0 ||
                 zone.profile >= static_cast<int32_t>(profileCount) || zone.pedMakeup < 0 || zone.vehMakeup < 0 ||
@@ -55,8 +97,8 @@ bool PopulationTables::load(const std::string& path) {
 bool PedCommentTables::load(const std::string& path) {
     *this={};PedCommentTables next;auto file=openTable(path);char header[8];
     if(!read(file,header,8) || std::memcmp(header,"CTWPEDV1",8) ||
-       !read(file,next.samples,sizeof next.samples) || !read(file,next.timing,sizeof next.timing) ||
-       !read(file,next.recentSmall,sizeof next.recentSmall) || !read(file,next.recentLarge,sizeof next.recentLarge) || !end(file))return false;
+       !rd(file,next.samples) || !rd(file,next.timing) ||
+       !rd(file,next.recentSmall) || !rd(file,next.recentLarge) || !end(file))return false;
     for(const auto& gender:next.samples)for(const auto& range:gender)
         if(range.first<0 || range.count<0 || range.first>65535 || range.count>65536-range.first)return false;
     next.loaded=true;*this=next;return true;
@@ -70,14 +112,14 @@ bool SoundTables::load(const std::string& path) {
     if (!read(file, header, sizeof header)) return false;
     const bool v4 = std::memcmp(header, "CTWSND4", 8) == 0;
     const bool v3 = v4 || std::memcmp(header, "CTWSND3", 8) == 0;
-    if ((!v3 && std::memcmp(header, "CTWSND2", 8) != 0) || !read(file, next.events, sizeof next.events) ||
-            !read(file, next.gears, sizeof next.gears) || !read(file, next.collisionLow, sizeof next.collisionLow) ||
-            !read(file, next.collisionMed, sizeof next.collisionMed) || !read(file, next.collisionHigh, sizeof next.collisionHigh) ||
-            !read(file, next.revAfterShift, sizeof next.revAfterShift) ||
-            !read(file, next.propSfx, sizeof next.propSfx)) return false;
-    if (v3 && (!read(file, next.hornPatterns, sizeof next.hornPatterns) || !read(file, next.hornFade, sizeof next.hornFade)))
+    if ((!v3 && std::memcmp(header, "CTWSND2", 8) != 0) || !rd(file, next.events) ||
+            !rd(file, next.gears) || !rd(file, next.collisionLow) ||
+            !rd(file, next.collisionMed) || !rd(file, next.collisionHigh) ||
+            !rd(file, next.revAfterShift) ||
+            !rd(file, next.propSfx)) return false;
+    if (v3 && (!rd(file, next.hornPatterns) || !rd(file, next.hornFade)))
         return false;
-    if (v4 && !read(file, next.grunts, sizeof next.grunts)) return false;
+    if (v4 && !rd(file, next.grunts)) return false;
     if (!end(file)) return false;
     next.horns = v3;
     next.hasGrunts = v4;
@@ -99,11 +141,11 @@ bool GameplayTables::load(const std::string& path) {
     *this = GameplayTables{};
     std::istringstream file = openTable(path);
     GameplayTables next;
-    if (!magic(file, "CTWGAME1") || !read(file, next.gearRatio, sizeof next.gearRatio) ||
-            !read(file, next.topRatio, sizeof next.topRatio) || !read(file, next.laneRow, sizeof next.laneRow) ||
-            !read(file, next.laneCol, sizeof next.laneCol) || !read(file, next.laneFlag5, sizeof next.laneFlag5) ||
-            !read(file, next.lanePlain, sizeof next.lanePlain) || !read(file, next.doorMax, sizeof next.doorMax) ||
-            !read(file, next.spawnOffset, sizeof next.spawnOffset) || !end(file)) return false;
+    if (!magic(file, "CTWGAME1") || !rd(file, next.gearRatio) ||
+            !rd(file, next.topRatio) || !rd(file, next.laneRow) ||
+            !rd(file, next.laneCol) || !rd(file, next.laneFlag5) ||
+            !rd(file, next.lanePlain) || !rd(file, next.doorMax) ||
+            !rd(file, next.spawnOffset) || !end(file)) return false;
     for (int64_t ratio : next.gearRatio)
         if (ratio < -(8LL << 32) || ratio > (8LL << 32)) return false;
     for (int32_t ratio : next.topRatio) if (ratio <= 0 || ratio > (8 << 12)) return false;
@@ -120,8 +162,8 @@ bool VehicleTables::load(const std::string& path) {
     *this = VehicleTables{};
     std::istringstream file = openTable(path);
     VehicleTables next;
-    if (!magic(file, "CTWVEH01") || !read(file, next.shrapnelVehicle, sizeof next.shrapnelVehicle) ||
-            !read(file, next.shrapnelColour, sizeof next.shrapnelColour) || !end(file)) return false;
+    if (!magic(file, "CTWVEH01") || !rd(file, next.shrapnelVehicle) ||
+            !rd(file, next.shrapnelColour) || !end(file)) return false;
     next.loaded = true;
     *this = next;
     return true;
@@ -131,7 +173,7 @@ bool ChainsawTables::load(const std::string& path) {
     *this = ChainsawTables{};
     std::istringstream file = openTable(path);
     ChainsawTables next;
-    if (!magic(file, "CTWSAW01") || !read(file, next.gibSamples, sizeof next.gibSamples) || !end(file)) return false;
+    if (!magic(file, "CTWSAW01") || !rd(file, next.gibSamples) || !end(file)) return false;
     next.loaded = true;
     *this = next;
     return true;
@@ -145,14 +187,14 @@ bool DumpsterTables::load(const std::string& path) {
     *this = DumpsterTables{};
     std::istringstream file = openTable(path);
     DumpsterTables next;
-    if (!magic(file, "CTWDUMP1") || !read(file, next.stuffPalette, sizeof next.stuffPalette) ||
-            !read(file, next.trashSprite, sizeof next.trashSprite) || !read(file, next.pickupX, sizeof next.pickupX) ||
-            !read(file, next.itemX, sizeof next.itemX) || !read(file, next.itemY, sizeof next.itemY) ||
-            !read(file, next.pickupSprite, sizeof next.pickupSprite) ||
-            !read(file, next.pickupPalette, sizeof next.pickupPalette) ||
-            !read(file, next.outlineSprite, sizeof next.outlineSprite) ||
-            !read(file, next.stuffType, sizeof next.stuffType) ||
-            !read(file, next.stuffOutline, sizeof next.stuffOutline) || !end(file)) return false;
+    if (!magic(file, "CTWDUMP1") || !rd(file, next.stuffPalette) ||
+            !rd(file, next.trashSprite) || !rd(file, next.pickupX) ||
+            !rd(file, next.itemX) || !rd(file, next.itemY) ||
+            !rd(file, next.pickupSprite) ||
+            !rd(file, next.pickupPalette) ||
+            !rd(file, next.outlineSprite) ||
+            !rd(file, next.stuffType) ||
+            !rd(file, next.stuffOutline) || !end(file)) return false;
     next.loaded = true;
     *this = next;
     return true;
@@ -171,11 +213,12 @@ bool RadioTables::load(const std::string& path) {
     auto file = openTable(path);
     RadioTables next;
     uint32_t stationCount = 0, streamCount = 0;
-    if (!magic(file, "CTWRAD3") || !read(file, &stationCount, 4) || !read(file, &streamCount, 4) ||
+    if (!magic(file, "CTWRAD3") || !rd(file, stationCount) || !rd(file, streamCount) ||
         !stationCount || stationCount > 16 || !streamCount || streamCount > 64 ||
         !read(file, next.volumeSprites, 10)) return false;
     next.stations.resize(stationCount);
     if (!read(file, next.stations.data(), stationCount * sizeof(Station))) return false;
+    for (Station& station : next.stations) le::fix(station.icon), le::fix(station.stream), le::fix(station.label), le::fix(station.name);
     for (const auto& station : next.stations)
         if (station.icon < 0 || station.icon >= 32 || station.stream < 0 || station.stream >= (int)streamCount ||
             station.label < 0 || station.label > 4095 || station.name < 0 || station.name > 4095) return false;
@@ -187,7 +230,7 @@ bool RadioTables::load(const std::string& path) {
         if (value.find_first_of("/\\:") != std::string::npos || value == "..") return false;
         next.streams.push_back(value);
     }
-    if (!read(file, next.fadeUp, sizeof next.fadeUp) || !read(file, next.fadeOut, sizeof next.fadeOut) || !end(file))
+    if (!rd(file, next.fadeUp) || !rd(file, next.fadeOut) || !end(file))
         return false;
     *this = std::move(next);
     return true;
@@ -196,15 +239,15 @@ bool RadioTables::load(const std::string& path) {
 bool WantedTables::load(const std::string& path) {
     auto file = openTable(path);
     WantedTables next;
-    if (!magic(file, "CTWWANT1") || !read(file, next.levels, sizeof next.levels) ||
-        !read(file, next.crimes, sizeof next.crimes) || !read(file, next.copCarCrimes, sizeof next.copCarCrimes))
+    if (!magic(file, "CTWWANT1") || !rd(file, next.levels) ||
+        !rd(file, next.crimes) || !rd(file, next.copCarCrimes))
         return false;
     for (int32_t* table : {next.takeDownsPerCopCar, next.ratingToSubtractOnReachingMaxLevel, next.takeDownHealth,
                            next.copMaxCarsInCar, next.copMaxCarsOnFoot, next.copMultiplierInCar,
                            next.copMultiplierOnFoot, next.ramBlockPercent, next.flipPercent, next.targetSpeedMult,
                            next.probationaryHidePercent, next.arrivalOffsetMultiplier})
-        if (!read(file, table, 7 * sizeof(int32_t))) return false;
-    if (!read(file, &next.failedProbationFramesPerMinusTakedown, 4) || !end(file)) return false;
+        if (!(read(file, table, 7 * sizeof(int32_t)) && (le::fixn(table, 7), true))) return false;
+    if (!rd(file, next.failedProbationFramesPerMinusTakedown) || !end(file)) return false;
     for (int l = 1; l < 8; ++l) if (next.levels[l].threshold <= next.levels[l - 1].threshold) return false;
     for (int32_t c : next.copCarCrimes) if (c < 0 || c >= 26) return false;
     for (int32_t t : next.takeDownsPerCopCar) if (t < 0 || t > 50) return false;
@@ -218,13 +261,14 @@ bool ShardTables::load(const std::string& path) {
     if (!magic(file, "CTWSHRD1")) return false;
     for (std::vector<Shard>& set : next.sets) {
         uint32_t count = 0;
-        if (!read(file, &count, 4) || count == 0 || count > 64) return false;
+        if (!rd(file, count) || count == 0 || count > 64) return false;
         set.resize(count);
         for (Shard& s : set) {
             uint32_t vertices = 0;
-            if (!read(file, &vertices, 4) || vertices == 0 || vertices > 16 ||
+            if (!rd(file, vertices) || vertices == 0 || vertices > 16 ||
                 !read(file, s.start, vertices * 8) || !read(file, s.end, vertices * 8))
                 return false;
+            for (uint32_t v = 0; v < vertices; ++v) { le::fix(s.start[v]); le::fix(s.end[v]); }
             s.count = (int)vertices;
         }
     }
@@ -237,8 +281,8 @@ bool ShardTables::load(const std::string& path) {
 bool WeatherTables::load(const std::string& path) {
     auto file = openTable(path);
     WeatherTables next;
-    if (!magic(file, "CTWWTHR1") || !read(file, next.chance, sizeof next.chance) ||
-        !read(file, next.thunder, sizeof next.thunder) || !end(file)) return false;
+    if (!magic(file, "CTWWTHR1") || !rd(file, next.chance) ||
+        !rd(file, next.thunder) || !end(file)) return false;
     for (const auto& row : next.chance) {
         int total = 0;
         for (uint8_t c : row) total += c;
@@ -252,8 +296,8 @@ bool WeatherTables::load(const std::string& path) {
 bool WeaponTables::load(const std::string& path) {
     auto file = openTable(path);
     WeaponTables next;
-    if (!magic(file, "CTWWPN01") || !read(file, next.info, sizeof next.info) ||
-        !read(file, next.defaultAmmo, sizeof next.defaultAmmo) || !read(file, next.traceLife, sizeof next.traceLife) ||
+    if (!magic(file, "CTWWPN01") || !rd(file, next.info) ||
+        !rd(file, next.defaultAmmo) || !rd(file, next.traceLife) ||
         !end(file)) return false;
     for (int32_t life : next.traceLife) if (life < 1 || life > 127) return false;
     for (const WeaponInfo& w : next.info)
@@ -270,12 +314,14 @@ bool RestartTables::load(const std::string& path) {
     char header[8];
     RestartTables next;
     if (!read(file, header, 8) || (std::memcmp(header, "CTWRESP1", 8) && std::memcmp(header, "CTWRESP2", 8)) ||
-        !read(file, &count, 4) || !count || count > 64) return false;
-    if (!std::memcmp(header, "CTWRESP2", 8) && (!read(file, &policeCount, 4) || !policeCount || policeCount > 64)) return false;
+        !rd(file, count) || !count || count > 64) return false;
+    if (!std::memcmp(header, "CTWRESP2", 8) && (!rd(file, policeCount) || !policeCount || policeCount > 64)) return false;
     next.hospitals.resize(count);
     next.police.resize(policeCount);
     if (!read(file, next.hospitals.data(), count * sizeof(Point)) ||
         (policeCount && !read(file, next.police.data(), policeCount * sizeof(Point))) || !end(file)) return false;
+    for (Point& p : next.hospitals) fixStruct(p);
+    for (Point& p : next.police) fixStruct(p);
     auto valid = [](const Point& p) {
         for (int32_t coordinate : p.pos) if (coordinate < -10000 * 4096 || coordinate > 10000 * 4096) return false;
         if (p.heading < -360 || p.heading > 360) return false;

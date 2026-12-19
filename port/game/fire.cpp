@@ -229,12 +229,14 @@ void Fires::processFire(Game& g, Fire& f) {   // cFire::Process
         const int age = std::clamp((int)(int16_t)(fl.age + rate), 0, 0x1000);
         fl.off[2] = (int16_t)(fl.off[2] + 0x199);
         fl.age = (int16_t)age;
-        uint8_t* c = reinterpret_cast<uint8_t*>(&fl.abgr);   // little-endian bytes: R, G, B, A
+        // channels by shifts (byte 0 = R, 1 = G, 2 = B, 3 = A of the little-endian word), host byte order independent
+        uint32_t c[4] = {fl.abgr & 0xFF, fl.abgr >> 8 & 0xFF, fl.abgr >> 16 & 0xFF, fl.abgr >> 24 & 0xFF};
         if (c[1] > 0x17) c[1] = (uint8_t)(c[1] - 0x18);
         if (c[2] > 0xF) c[2] = (uint8_t)(c[2] - 0x10);
         const unsigned u = (unsigned)(0x1000 - age) & 0xFFFF;
         const unsigned grown = (uint16_t)(0x1000 - ((u * u) >> 12));
         c[3] = (uint8_t)(c[3] & (grown * 0xFF >> 12));
+        fl.abgr = c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
     }
     // the lifetime: below 3 the fire goes out; a negative lifetime burns until put out
     if (f.life < 0) {

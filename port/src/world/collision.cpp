@@ -4,6 +4,7 @@
 #include "collision.h"
 #include "props.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include <stb_image.h>
 #include <glad/gl.h>
 #include <algorithm>
@@ -11,6 +12,16 @@
 #include <cstring>
 
 static int fastsin(int a) { return (int)(sinf((float)a * 9.587378e-05f) * 4096.f); }
+// world.bin is little-endian: the records are read raw and fixed field by field.
+static void fixLE(Collision::Box& b) { le::fix(b.cx); le::fix(b.cy); le::fix(b.cz); le::fix(b.hx); le::fix(b.hy); le::fix(b.hz); le::fix(b.angle); le::fix(b.flags); }
+static void fixLE(Collision::Cyl& c) { le::fix(c.x); le::fix(c.y); le::fix(c.z); le::fix(c.r); le::fix(c.h); le::fix(c.pad); }
+static void fixLE(Collision::Tri& t) { le::fix(t.p); le::fix(t.n); le::fix(t.en); }
+static void fixLE(Collision::Prop& p) { le::fix(p.prop); le::fix(p.kind); le::fix(p.heading); le::fix(p.state); le::fix(p.x); le::fix(p.y); le::fix(p.z); }
+static void fixLE(Collision::CityEmitter& e) { le::fix(e.x); le::fix(e.y); le::fix(e.z); }
+static void fixLE(Collision::PickupPlacement& p) { le::fix(p.amount); le::fix(p.x); le::fix(p.y); le::fix(p.z); }
+static void fixLE(Collision::CarGen& g) { le::fix(g.x); le::fix(g.y); le::fix(g.z); le::fix(g.heading); }
+static void fixLE(Collision::PathNode& n) { le::fix(n.first); le::fix(n.flags); le::fix(n.x); le::fix(n.y); }
+template <class T> static void fixLEn(std::vector<T>& v) { for (T& e : v) fixLE(e); }
 static int32_t fx(float v) { return (int32_t)lroundf(v * 4096.f); }
 
 bool Collision::init(const std::string& dataDir) {
@@ -56,8 +67,7 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
     Cell& C = *c;
     cells_[key] = std::move(c);
     if ((size_t)(key + 1) * 4 > world_.size()) return nullptr;
-    uint32_t e;
-    memcpy(&e, &world_[(size_t)key * 4], 4);
+    uint32_t e = le::load<uint32_t>(&world_[(size_t)key * 4]);
     uint32_t off = (e & 0x1FFFF) * 64, csz = ((e >> 17) & 0x7F) * 64, usz = csz + ((e >> 24) & 0x7F) * 64;
     if (!csz || off + csz > world_.size()) return nullptr;
     std::vector<uint8_t> d(usz + 64);
@@ -69,7 +79,7 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
     auto section = [&](std::vector<uint8_t>& out) {
         uint32_t len = 0;
         if (p + 4 > d.size()) return;
-        memcpy(&len, &d[p], 4);
+        len = le::load<uint32_t>(&d[p]);
         p += 4;
         if (p + len > d.size()) len = (uint32_t)(d.size() - p);
         out.assign(d.begin() + p, d.begin() + p + len);
@@ -77,14 +87,16 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
     };
     std::vector<uint8_t> sec[12];
     for (auto& s : sec) section(s);
-    auto count = [](const std::vector<uint8_t>& s) { uint32_t k = 0; if (s.size() >= 4) memcpy(&k, s.data(), 4); return k; };
-    if (uint32_t k = count(sec[0]); k && sec[0].size() >= 4 + k * 28) {
+    auto count = [](const std::vector<uint8_t>& s) { uint32_t k = 0; if (s.size() >= 4) k = le::load<uint32_t>(s.data()); return k; };
+    if (uint32_t k = count(sec[0]); k && sec[0].size() >= 4 + (uint64_t)k * 28) {
         C.boxes.resize(k);
         memcpy(C.boxes.data(), &sec[0][4], k * 28);
+        fixLEn(C.boxes);
     }
-    if (uint32_t k = count(sec[1]); k && sec[1].size() >= 4 + k * 24) {
+    if (uint32_t k = count(sec[1]); k && sec[1].size() >= 4 + (uint64_t)k * 24) {
         C.cyls.resize(k);
         memcpy(C.cyls.data(), &sec[1][4], k * 24);
+        fixLEn(C.cyls);
     }
     if (uint32_t k = count(sec[2])) {
         const std::vector<uint8_t>& s = sec[2];
@@ -92,18 +104,19 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
         for (uint32_t i = 0; i < k && q + 20 <= s.size(); ++i) {
             Mesh m;
             memcpy(&m.minX, &s[q], 16);
-            uint16_t nv, nt;
-            memcpy(&nv, &s[q + 16], 2);
-            memcpy(&nt, &s[q + 18], 2);
+            le::fix(m.minX); le::fix(m.minY); le::fix(m.maxX); le::fix(m.maxY);
+            uint16_t nv = le::load<uint16_t>(&s[q + 16]), nt = le::load<uint16_t>(&s[q + 18]);
             q += 20;
             if (q + nv * 12 + nt * 40 > s.size()) break;
             m.verts.resize((size_t)nv * 3);
             memcpy(m.verts.data(), &s[q], (size_t)nv * 12);
+            le::fixn(m.verts.data(), m.verts.size());
             q += (size_t)nv * 12;
             m.tris.resize(nt);
             for (uint16_t t = 0; t < nt; ++t) {
                 memcpy(&m.tris[t], &s[q + (size_t)t * 40], 40);
                 Tri& tr = m.tris[t];
+                fixLE(tr);
                 if (tr.v[0] < nv && tr.v[1] < nv && tr.v[2] < nv) finishTriangle(tr, m.verts);
                 else tr.n[0] = tr.n[1] = tr.n[2] = 0;
             }
@@ -115,6 +128,7 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
     if (uint32_t k = count(sec[6]); k && sec[6].size() >= 4 + k * 20) {
         C.props.resize(k);
         memcpy(C.props.data(), &sec[6][4], k * 20);
+        fixLEn(C.props);
         if (propLibrary_) {   // street furniture is solid too (cDynamicProp collision)
             C.propShapes.resize(k);
             for (uint32_t i = 0; i < k; ++i) {
@@ -137,25 +151,27 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
     if (uint32_t k = count(sec[8]); k && sec[8].size() >= 4 + k * 16) {
         C.emitters.resize(k);
         memcpy(C.emitters.data(), &sec[8][4], k * 16);
+        fixLEn(C.emitters);
     }
     if (uint32_t k = count(sec[4]); k && sec[4].size() >= 4 + k * 16) {
         C.pickups.resize(k);
         memcpy(C.pickups.data(), &sec[4][4], k * 16);
+        fixLEn(C.pickups);
     }
     // cWorldSector::DataLoaded: u32 node table offset at +0x20, u16 link count +0x24, u16 node count +0x26,
     // u8 bridge count +0x2A; bridges {u16 node, u16 sector} from +0; u16 links from +0x2C.
     if (const std::vector<uint8_t>& s = sec[3]; s.size() >= 0x2C) {
-        uint32_t nodeOffset; uint16_t links, nodes;
-        memcpy(&nodeOffset, &s[0x20], 4); memcpy(&links, &s[0x24], 2); memcpy(&nodes, &s[0x26], 2);
+        uint32_t nodeOffset = le::load<uint32_t>(&s[0x20]); uint16_t links = le::load<uint16_t>(&s[0x24]), nodes = le::load<uint16_t>(&s[0x26]);
         const unsigned bridges = std::min<unsigned>(s[0x2A], 8);
-        if (0x2C + (size_t)links * 2 <= s.size() && nodeOffset + (size_t)nodes * 10 <= s.size()) {
+        if (0x2C + (uint64_t)links * 2 <= s.size() && (uint64_t)nodeOffset + (uint64_t)nodes * 10 <= s.size()) {   // 64-bit: no wrap
             C.pedPaths.links.resize(links);
             memcpy(C.pedPaths.links.data(), &s[0x2C], (size_t)links * 2);
+            le::fixn(C.pedPaths.links.data(), links);
             C.pedPaths.nodes.resize(nodes);
             memcpy(C.pedPaths.nodes.data(), &s[nodeOffset], (size_t)nodes * 10);
+            fixLEn(C.pedPaths.nodes);
             for (unsigned b = 0; b < bridges; ++b) {
-                uint16_t node, sector;
-                memcpy(&node, &s[b * 4], 2); memcpy(&sector, &s[b * 4 + 2], 2);
+                uint16_t node = le::load<uint16_t>(&s[b * 4]), sector = le::load<uint16_t>(&s[b * 4 + 2]);
                 C.pedPaths.bridges.push_back({node, (uint16_t)(sector & 0x3FFF)});
             }
         }
@@ -163,13 +179,14 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
     if (uint32_t k = count(sec[7]); k && sec[7].size() >= 4 + k * 20) {
         C.carGens.resize(k);
         memcpy(C.carGens.data(), &sec[7][4], k * 20);
+        fixLEn(C.carGens);
     }
     if (sec[11].size() >= 2) { // native sector +0x148 (0x9171E8 / 0x911800)
-        uint16_t k;
-        memcpy(&k, sec[11].data(), 2);
+        uint16_t k = le::load<uint16_t>(sec[11].data());
         if (sec[11].size() >= 2 + (size_t)k * 2) {
             C.roadNodes.resize(k);
             memcpy(C.roadNodes.data(), sec[11].data() + 2, (size_t)k * 2);
+            le::fixn(C.roadNodes.data(), k);
         }
     }
     C.loaded = true;

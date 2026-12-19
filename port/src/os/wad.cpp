@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "wad.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cstring>
 
@@ -24,6 +25,7 @@ bool Wad::open(const std::string& dir) {
     if (!Data_ReadAll(tocPath, toc)) return false;
     toc_.resize(toc.size() / sizeof(Entry));
     if (!toc_.empty()) memcpy(toc_.data(), toc.data(), toc_.size() * sizeof(Entry));
+    for (Entry& e : toc_) { le::fix(e.hash); le::fix(e.offset); le::fix(e.size); }
     return file_.open(wadPath);
 }
 

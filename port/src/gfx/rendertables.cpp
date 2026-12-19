@@ -4,6 +4,7 @@
 #include "rendertables.h"
 #include <cstring>
 #include "os/datafile.h"
+#include "os/le.h"
 #include <sstream>
 
 bool RenderTables::load(const std::string& path) {
@@ -19,6 +20,8 @@ bool RenderTables::load(const std::string& path) {
             !file.read(reinterpret_cast<char*>(next.angle), sizeof next.angle) ||
             !file.read(reinterpret_cast<char*>(next.textColour), sizeof next.textColour) ||
             file.peek() != std::istream::traits_type::eof()) return false;
+    le::fix(next.renderList);
+    le::fix(next.angle);
     for (int32_t list : next.renderList) if (list < 0 || list > 255) return false;
     for (const auto& body : next.layerSlot)
         for (uint8_t slot : body) if (slot >= 16) return false;

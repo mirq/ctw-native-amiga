@@ -3,6 +3,7 @@
 // See LICENSE in the repository root.
 #include "sequence.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -180,7 +181,7 @@ struct Reader {
     template <class T> T get() {
         T v{};
         if (at + sizeof v > d.size()) { ok = false; return v; }
-        std::memcpy(&v, d.data() + at, sizeof v);
+        v = le::load<T>(d.data() + at);
         at += sizeof v;
         return v;
     }

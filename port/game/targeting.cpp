@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "targeting.h"
+#include "os/le.h"
 #include "fixedmath.h"
 #include "game.h"
 #include "gfx/assets.h"
@@ -306,6 +307,7 @@ void PlayerTargeting::render(Game& g) const {   // cPlayer::RenderTarget: around
         uint16_t gd[28];
         if (Assets_Pak().read(0, dir) && dir.size() >= sizeof gd) {
             memcpy(gd, dir.data(), sizeof gd);
+            le::fix(gd);
             if (Assets_Pak().read(gd[13], d) && d.size() >= 4) tex = Assets_Texture(d[2] | d[3] << 8);
         }
     }

@@ -10,6 +10,7 @@
 #include "gfx/spriteset.h"
 #include "os/datafile.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include "os/os.h"
 #include <SDL.h>
 #include <glad/gl.h>
@@ -138,8 +139,8 @@ bool WeaponHud_Init(const std::string& dataDir) {
     // cIPhonePad::LoadInitialButtons: the default buttonConfig (a byte, then 20 x {i32 id, i16 x, i16 y, f32})
     std::vector<uint8_t> cfg;
     if (Data_ReadAll(dataDir + "/buttonconfig", cfg) && cfg.size() >= 1 + 240) {
-        memcpy(&gButtonX, &cfg[1 + 15 * 12 + 4], 2);
-        memcpy(&gButtonY, &cfg[1 + 15 * 12 + 6], 2);
+        gButtonX = le::load<int16_t>(&cfg[1 + 15 * 12 + 4]);
+        gButtonY = le::load<int16_t>(&cfg[1 + 15 * 12 + 6]);
     }
     gButtonX = (int16_t)(gButtonX - 25);
     gButtonY = (int16_t)(gButtonY - 25);

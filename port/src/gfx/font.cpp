@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "assets.h"
+#include "os/le.h"
 #include "font.h"
 #include "os/datafile.h"
 #include <glad/gl.h>
@@ -11,25 +12,24 @@
 
 bool BitmapFont::loadWithTexture(const std::vector<uint8_t>& bin, unsigned texture, int width, int height) {
     if (bin.size() < 4 || !texture || width <= 0 || height <= 0) return false;
-    uint16_t n, h;
-    memcpy(&n, &bin[0], 2);
-    memcpy(&h, &bin[2], 2);
+    uint16_t n = le::load<uint16_t>(&bin[0]), h = le::load<uint16_t>(&bin[2]);
     if (bin.size() != 4 + (size_t)n * 6) return false;
     if (tex_ && ownsTexture_) glDeleteTextures(1, &tex_);
     tex_ = texture;
     ownsTexture_ = false;
     texW_ = width; texH_ = height;
     glyphs_.resize(n);
-    for (uint16_t i = 0; i < n; ++i) memcpy(&glyphs_[i], &bin[4 + i * 6], 6);
+    for (uint16_t i = 0; i < n; ++i) {
+        memcpy(&glyphs_[i], &bin[4 + i * 6], 6);
+        le::fix(glyphs_[i].x); le::fix(glyphs_[i].y); le::fix(glyphs_[i].w);
+    }
     height_ = h;
     return true;
 }
 
 bool BitmapFont::load(const std::vector<uint8_t>& bin, const std::string& pngPath) {
     if (bin.size() < 4) return false;
-    uint16_t n, h;
-    memcpy(&n, &bin[0], 2);
-    memcpy(&h, &bin[2], 2);
+    uint16_t n = le::load<uint16_t>(&bin[0]), h = le::load<uint16_t>(&bin[2]);
     if (bin.size() != 4 + (size_t)n * 6) return false;
     int w, hh, comp;
     std::vector<uint8_t> png;
@@ -52,7 +52,10 @@ bool BitmapFont::load(const std::vector<uint8_t>& bin, const std::string& pngPat
     ownsTexture_ = true;
     texW_ = w; texH_ = hh;
     glyphs_.resize(n);
-    for (uint16_t i = 0; i < n; ++i) memcpy(&glyphs_[i], &bin[4 + i * 6], 6);
+    for (uint16_t i = 0; i < n; ++i) {
+        memcpy(&glyphs_[i], &bin[4 + i * 6], 6);
+        le::fix(glyphs_[i].x); le::fix(glyphs_[i].y); le::fix(glyphs_[i].w);
+    }
     height_ = h;
     return true;
 }

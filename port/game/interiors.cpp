@@ -4,6 +4,7 @@
 #include "interiors.h"
 #include "game.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -19,7 +20,7 @@ int32_t sine(int a) { return (int32_t)(sinf((float)a * 9.587378e-05f) * 4096.f);
 
 bool InteriorTables::load(const std::vector<uint8_t>& bytes) {
     loaded = bytes.size() == 80 && std::memcmp(bytes.data(), "CTWINT01", 8) == 0;
-    if (loaded) std::memcpy(pairs, bytes.data() + 8, sizeof pairs);
+    if (loaded) { std::memcpy(pairs, bytes.data() + 8, sizeof pairs); le::fix(pairs); }
     return loaded;
 }
 

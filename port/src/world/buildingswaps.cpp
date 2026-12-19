@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "buildingswaps.h"
+#include "os/le.h"
 #include "gfx/assets.h"
 #include "os/pak.h"
 #include <cstring>
@@ -12,10 +13,10 @@ bool BuildingSwaps::load() {
     std::memset(state_, 0, sizeof state_);
     std::vector<uint8_t> dir, table;
     if (!Assets_Pak().read(0, dir) || dir.size() < 38) return false;
-    uint16_t id;
-    std::memcpy(&id, dir.data() + 18 * 2, 2);   // gGameDir +0x24
+    uint16_t id = le::load<uint16_t>(dir.data() + 18 * 2);   // gGameDir +0x24
     if (!Assets_Pak().read(id, table) || table.size() < sizeof ids_) return false;
     std::memcpy(ids_, table.data(), sizeof ids_);
+    le::fix(ids_);
     loaded_ = true;
     return true;
 }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "comicscreen.h"
+#include "os/le.h"
 #include "hud.h"
 #include "os/os.h"
 #include "gfx/assets.h"
@@ -45,11 +46,16 @@ bool ComicScreen::load(const std::string& dataDir) {
     if (!Assets_Pak().read(0, directory) || directory.size() < 52) return false;
     uint16_t dir[26];
     std::memcpy(dir, directory.data(), sizeof dir);
+    le::fix(dir);
     auto table = [&](int id, std::vector<Image>& out) {
         std::vector<uint8_t> d;
         if (!Assets_Pak().read(id, d)) return;
         out.resize(d.size() / sizeof(Image));
         std::memcpy(out.data(), d.data(), out.size() * sizeof(Image));
+        for (Image& im : out) {   // eight u16 per entry
+            le::fix(im.texture); le::fix(im.x); le::fix(im.y); le::fix(im.w);
+            le::fix(im.h); le::fix(im.w2); le::fix(im.h2); le::fix(im.pad);
+        }
     };
     table(dir[24], bgImages_);       // cTwoDSequenceApp::Init: gGameDir +0x30
     table(dir[25], spriteImages_);   // +0x32

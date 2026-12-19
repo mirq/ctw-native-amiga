@@ -9,6 +9,33 @@ Read CONTRIBUTING.md before changing code.
 - Run the relevant build and tests before finishing.
 - Keep the two `ctw_plugin.h` copies identical and public APIs append-only.
 
+
+## Workflow (mandatory for every change)
+
+1. **Plan**: the Senior Developer (Opus 5.5) writes
+   `features/<feature-name>/plan.md`.
+2. **Plan review** by the project reviewers (GLM and/or Sol models). Findings
+   are applied, and a review log is kept at the end of the plan.
+3. **Implement**:
+   - complex work goes to the senior or mid developer;
+   - simple, fully specified tasks go to the junior;
+   - graphics go to the pixel artist.
+4. **Code review** (GLM and Sol, at least one; both for risky changes). Fix all
+   blockers and majors.
+5. When the feature is accepted, write `features/<feature-name>/implementation-details.md`.
+6. When the feature is committed and pushed, create an empty
+   `features/<feature-name>/done`.
+7. When something goes wrong, write `features/<feature-name>/problem.md`
+   (what happened, what was tried, what is still open).
+
+Rules:
+- Commit and push on your own, when review is done 
+- Every feature must be verified by a build and an FS-UAE run before it can be
+  called done. Test on both the 68000 config and the 68020 config.
+- Note any platform quirk or ACE patch in `docs/platform-specific.md`.
+- No per-frame heap allocation. Measure frame time in beam lines.
+
+
 ## Porting protocol
 
 The port is 1:1 with the original `libGame.so`. Nothing is approximated or invented.

@@ -6,6 +6,7 @@
 #include "game.h"
 #include "gototask.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include "lookups.h"
 #include "sound.h"
 #include <algorithm>
@@ -40,16 +41,19 @@ bool Traffic::init(const std::string& dataDir) {
     uint32_t off0, off1, off2;
     uint16_t cnt;
     memcpy(&off0, &pi[0], 4); memcpy(&off1, &pi[4], 4); memcpy(&off2, &pi[8], 4); memcpy(&cnt, &pi[12], 2);
+    le::fix(off0); le::fix(off1); le::fix(off2); le::fix(cnt);
     // ped makeups (8 bytes each up to the vehicle makeups) = {u32 offset, u16 n} -> n x {u16 pedinfo record, u16 weight}
     pedMakeups_.clear();
     for (uint32_t m = off1; m + 8 <= off2 && m + 8 <= pi.size(); m += 8) {
         uint32_t o;
         uint16_t n;
         memcpy(&o, &pi[m], 4); memcpy(&n, &pi[m + 4], 2);
+        le::fix(o); le::fix(n);
         std::vector<std::pair<uint16_t, uint16_t>> entries;
         for (uint16_t j = 0; j < n && o + j * 4 + 4 <= pi.size(); ++j) {
             uint16_t id, w;
             memcpy(&id, &pi[o + j * 4], 2); memcpy(&w, &pi[o + j * 4 + 2], 2);
+            le::fix(id); le::fix(w);
             entries.push_back({id, w});
         }
         pedMakeups_.push_back(entries);
@@ -57,6 +61,7 @@ bool Traffic::init(const std::string& dataDir) {
     for (uint16_t i = 0; i < cnt && off0 + i * 8 + 8 <= pi.size(); ++i) {
         uint32_t o;
         memcpy(&o, &pi[off0 + i * 8], 4);
+        le::fix(o);
         uint8_t c = pi[off0 + i * 8 + 4];
         std::vector<uint8_t> ids;
         for (uint8_t k = 0; k < c && o + k < pi.size(); ++k) ids.push_back(pi[o + k]);
@@ -67,10 +72,12 @@ bool Traffic::init(const std::string& dataDir) {
         uint32_t o;
         uint16_t n;
         memcpy(&o, &pi[off2 + k * 8], 4); memcpy(&n, &pi[off2 + k * 8 + 4], 2);
+        le::fix(o); le::fix(n);
         m.sea = pi[off2 + k * 8 + 6]; m.land = pi[off2 + k * 8 + 7];
         for (uint16_t j = 0; j < n && o + j * 4 + 4 <= pi.size(); ++j) {
             uint16_t l, w;
             memcpy(&l, &pi[o + j * 4], 2); memcpy(&w, &pi[o + j * 4 + 2], 2);
+            le::fix(l); le::fix(w);
             m.entries.push_back({l, w});
         }
         makeups_.push_back(m);

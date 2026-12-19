@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "worldrenderer.h"
+#include "os/le.h"
 #include "gfx/assets.h"
 #include "os/gamefs.h"
 #include "os/pak.h"
@@ -179,13 +180,14 @@ void WorldRenderer::loadFxSprites() {
     uint16_t dir[28];
     if (!Assets_Pak().read(0, gd) || gd.size() < sizeof dir) return;
     memcpy(dir, gd.data(), sizeof dir);
+    le::fix(dir);
     if (!Assets_Pak().read(dir[9], r) || r.size() < 0xD4) return;
-    uint16_t tex;
-    memcpy(&tex, &r[0], 2);
+    uint16_t tex = le::load<uint16_t>(&r[0]);
     fxTexture_ = tex;
     for (size_t o = 4; o + 8 <= 0xD4; o += 8) {
         SpriteRect s;
         memcpy(&s, &r[o], 8);
+        le::fix(s.x); le::fix(s.y); le::fix(s.w); le::fix(s.h);
         fxSprites_.push_back(s);
     }
 }

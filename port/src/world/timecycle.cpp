@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "timecycle.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -55,6 +56,7 @@ bool TimeCycle::load(const std::vector<uint8_t>& dat) {
         for (int t = 0; t < 38; ++t) {
             int32_t in[24];
             memcpy(in, &dat[((size_t)w * 38 + t) * 96], 96);
+            le::fix(in);
             // cTimeCycle::Init passes wrap=true for the four angle tables only
             initElement(tab_[w][t], in, angleSlot(t));
         }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "dxtbin.h"
+#include "os/le.h"
 #include <cstdio>
 #include <cstring>
 
@@ -11,6 +12,7 @@ bool DxtBin::open(const std::string& path) {
     fileSize_ = (size_t)file_.size();
     offs_.resize(0x2000);
     if (fileSize_ < 0x8000 || file_.read(offs_.data(), 4 * 0x2000) != 4 * 0x2000) return false;
+    le::fixn(offs_.data(), 0x2000);
     ids_.clear();
     for (int i = 0; i < 0x2000; ++i)
         if (offs_[i]) ids_.push_back(i);
@@ -23,10 +25,7 @@ bool DxtBin::get(int id, DxtTexture& t) const {
     if (o + 12 > fileSize_) return false;
     uint8_t hdr[12];
     if (!file_.seek(o) || file_.read(hdr, 12) != 12) return false;
-    uint16_t w, h, fmt;
-    memcpy(&w, hdr, 2);
-    memcpy(&h, hdr + 2, 2);
-    memcpy(&fmt, hdr + 4, 2);
+    uint16_t w = le::load<uint16_t>(hdr), h = le::load<uint16_t>(hdr + 2), fmt = le::load<uint16_t>(hdr + 4);
     // Same size rule as the original GetDXTData: DXT5 (0x83F3) is 8 bpp, everything else 4 bpp.
     size_t sz = fmt == 0x83f3 ? (size_t)w * h : (size_t)w * h / 2;
     if (o + 12 + sz > fileSize_) return false;

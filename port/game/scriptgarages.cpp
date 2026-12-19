@@ -4,6 +4,7 @@
 #include "scriptgarages.h"
 #include "garages.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cstring>
 
@@ -31,6 +32,8 @@ bool ScriptGarages::load(const std::vector<uint8_t>& bytes,const Garages& physic
         int32_t p[3],type;
         std::memcpy(p,bytes.data()+24+i*16,12);
         std::memcpy(&type,bytes.data()+36+i*16,4);
+        le::fix(p);
+        le::fix(type);
         if (add(p,type,physical)<0) return false;
     }
     ready_ = true;

@@ -6,6 +6,7 @@
 #include "sound.h"
 #include "os/gamefs.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -37,6 +38,8 @@ bool Garages::loadTables(const std::vector<uint8_t>& bytes) {
     if (bytes.size() != 456 || std::memcmp(bytes.data(),"CTWGAR01",8)) return false;
     std::memcpy(boxSize_,bytes.data()+8,8);
     std::memcpy(boxOffset_,bytes.data()+16,8);
+    le::fix(boxSize_);
+    le::fix(boxOffset_);
     tablesLoaded_ = true;
     return true;
 }
@@ -46,9 +49,9 @@ bool Garages::load(const std::vector<uint8_t>& d) {
     garages_.clear(); knownDoors_.clear();
     for (size_t o = 0; o + 16 <= d.size(); o += 16) {   // cGarageManager::AddOne
         Garage g;
-        std::memcpy(g.pos, &d[o], 12);
-        std::memcpy(&g.heading, &d[o + 12], 2);
-        std::memcpy(&g.doorProp, &d[o + 14], 2);
+        for (int k = 0; k < 3; ++k) g.pos[k] = le::load<int32_t>(&d[o + 4 * k]);   // little-endian record
+        g.heading = le::load<int16_t>(&d[o + 12]);
+        g.doorProp = le::load<uint16_t>(&d[o + 14]);
         g.baseZ = (int16_t)((uint32_t)g.pos[2] >> 12);
         const int32_t s = fastsin(g.heading), c = fastsin(g.heading + 0x4000);
         const int32_t sx = (int32_t)(((int64_t)s * 0x999900000LL) >> 32);

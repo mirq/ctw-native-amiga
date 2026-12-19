@@ -7,6 +7,7 @@
 #include "sound.h"
 #include "audio/audio.h"
 #include "gfx/assets.h"
+#include "os/le.h"
 #include "os/os.h"
 #include <SDL_scancode.h>
 #include <algorithm>
@@ -24,11 +25,10 @@ constexpr float kRowH = 56.f;
 constexpr int kVisibleRows = 8;
 
 uint32_t readCodeU32(const SaveGame& sg, int offset) {
-    uint32_t v = 0;
-    std::memcpy(&v, sg.codeSection() + offset, sizeof v);
-    return v;
+    return le::load<uint32_t>(sg.codeSection() + offset);   // the save's words are little-endian
 }
 void writeCodeU32(SaveGame& sg, int offset, uint32_t v) {
+    if constexpr (le::kBigEndianHost) v = le::load<uint32_t>(&v);
     std::memcpy(sg.codeSection() + offset, &v, sizeof v);
 }
 int readSfxLevel(const Game& g) { return (int)((readCodeU32(g.saveGame, 0xC) >> 3) & 0xFu); }
@@ -69,11 +69,11 @@ std::string slotSummary(Game& g, int slot) {
     uint8_t h[0x44]{};
     if (!g.saveGame.slotHeader(slot, h)) return "Empty Slot";
     int32_t year = 0, month = 0, day = 0, hour = 0, minute = 0;
-    std::memcpy(&year, h + 0x28, 4);
-    std::memcpy(&month, h + 0x2C, 4);
-    std::memcpy(&day, h + 0x30, 4);
-    std::memcpy(&hour, h + 0x34, 4);
-    std::memcpy(&minute, h + 0x38, 4);
+    year = le::load<int32_t>(h + 0x28);
+    month = le::load<int32_t>(h + 0x2C);
+    day = le::load<int32_t>(h + 0x30);
+    hour = le::load<int32_t>(h + 0x34);
+    minute = le::load<int32_t>(h + 0x38);
     char buf[64];
     std::snprintf(buf, sizeof buf, "%04d-%02d-%02d  %02d:%02d", year, month, day, hour, minute);
     return buf;

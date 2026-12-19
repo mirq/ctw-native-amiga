@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "texload.h"
+#include "os/le.h"
 #include "os/pak.h"
 #include "os/dxtbin.h"
 #include <glad/gl.h>
@@ -41,8 +42,8 @@ void DecodePVRTC(const uint8_t* data, int w, int h, bool twoBpp, uint8_t* out) {
     for (int by = 0; by < nby; ++by)
         for (int bx = 0; bx < nbx; ++bx) {
             size_t k = (size_t)by * nbx + bx, src = (size_t)twiddle(bx, by, nbx, nby) * 8;
-            memcpy(&mod[k], data + src, 4);
-            memcpy(&col[k], data + src + 4, 4);
+            mod[k] = le::load<uint32_t>(data + src);
+            col[k] = le::load<uint32_t>(data + src + 4);
             colours(col[k], &CA[k * 4], &CB[k * 4]);
         }
     // per-pixel modulation weights
@@ -144,9 +145,8 @@ bool TextureLoader::load(uint32_t id, TexInfo* out) const {
     }
     std::vector<uint8_t> r;
     if (!pak_ || !pak_->read(id, r) || r.size() < 12) return false;
-    uint16_t w, h, fmt;
-    uint32_t size;
-    memcpy(&w, &r[0], 2); memcpy(&h, &r[2], 2); memcpy(&fmt, &r[4], 2); memcpy(&size, &r[8], 4);
+    uint16_t w = le::load<uint16_t>(&r[0]), h = le::load<uint16_t>(&r[2]), fmt = le::load<uint16_t>(&r[4]);
+    uint32_t size = le::load<uint32_t>(&r[8]);
     if (w == 0 || h == 0 || w > 4096 || h > 4096) return false;
     const uint8_t* px = r.data() + 12;
     size_t avail = r.size() - 12;
@@ -163,11 +163,13 @@ bool TextureLoader::load(uint32_t id, TexInfo* out) const {
         }
         case 0x8033: case 0x8034:
             if (avail < (size_t)w * h * 2) return false;
+            le::fixBytes16(r.data() + 12, (size_t)w * h);   // 16-bit texels in host order for GL
             out->gl = newTex();
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, fmt, px);
             return true;
         case 0x8363:
             if (avail < (size_t)w * h * 2) return false;
+            le::fixBytes16(r.data() + 12, (size_t)w * h);   // 16-bit texels in host order for GL
             out->gl = newTex();
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px);
             return true;
@@ -179,6 +181,7 @@ bool TextureLoader::load(uint32_t id, TexInfo* out) const {
             return true;
         }
         case 0x83F0: case 0x83F1: case 0x83F2: case 0x83F3:
+            // DXT blocks are passed through untouched: the Amiga renderer decides how DXT is handled.
             out->gl = newTex();
             glCompressedTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, (GLsizei)std::min<size_t>(size, avail), px);
             return true;

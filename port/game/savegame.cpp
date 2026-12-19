@@ -4,18 +4,55 @@
 #include "savegame.h"
 #include "game.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include "os/os.h"
 #include "fixedmath.h"
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 
 namespace {
-template <class T> T get(const uint8_t* d, int at) { T v; std::memcpy(&v, d + at, sizeof v); return v; }
-template <class T> void put(uint8_t* d, int at, T v) { std::memcpy(d + at, &v, sizeof v); }
+// a slot is little-endian on disk whatever the host (PC and Amiga saves are interchangeable)
+template <class T> T get(const uint8_t* d, int at) { return le::load<T>(d + at); }
+template <class T> void put(uint8_t* d, int at, T v) {
+    if constexpr (le::kBigEndianHost) v = le::load<T>(&v);   // the swap is its own inverse
+    std::memcpy(d + at, &v, sizeof v);
+}
+// StatsData in the stats section: every field little-endian at its packed offset (the first 0xFC bytes; the struct's
+// own tail padding is not part of the file)
+template <class S, class F> void statsFields(S& s, F&& f) {
+    f(s.criminalRating); f(s.totalPlayingTime); f(s.unknown08); f(s.unknown0C); f(s.mediaValue); f(s.distance);
+    f(s.spentOnWeapons); f(s.spentOnPayNSpray); f(s.spentOnProperty); f(s.lostOnStreetRaces);
+    f(s.spentOnBribingCops); f(s.spentOnHealthCare); f(s.madeFromActivities); f(s.madeFromTaxiTips);
+    f(s.foundOnTheStreet); f(s.valueOfGoodsSold); f(s.valueOfGoodsBought);
+    f(s.bulletsFired); f(s.bulletsThatHit); f(s.longestTimeInVehicle);
+    f(s.madeFromTrading); f(s.spentOnScratchCards); f(s.madeOnScratchCards);
+    f(s.lionsCollected); f(s.cockroachesSquashed); f(s.peopleKilled); f(s.peopleBurntOut);
+    f(s.nearMisses); f(s.vehiclesStolen); f(s.wantedStarsAttained); f(s.wantedStarsEvaded);
+    f(s.criminalsKilled); f(s.longestPoliceChase); f(s.longestChaseWith6Stars);
+    f(s.unitsOfGoodsSold); f(s.unitsOfGoodsBought); f(s.carsAndBikesDestroyed); f(s.boatsDestroyed);
+    f(s.meleeKills); f(s.gangKills); f(s.weaponKills); f(s.busted);
+    f(s.wordC0); f(s.wordC8); f(s.wordD0); f(s.wordD8); f(s.padDB); f(s.tradesDone); f(s.drugsConfiscated);
+    f(s.radioTime);
+}
+template <class T> void statsRead(T& v, const uint8_t*& p) { v = le::load<T>(p); p += sizeof v; }
+template <class T, size_t N> void statsRead(T (&v)[N], const uint8_t*& p) { for (T& e : v) statsRead(e, p); }
+template <class T> void statsWrite(const T& v, uint8_t*& p) { put<T>(p, 0, v); p += sizeof v; }
+template <class T, size_t N> void statsWrite(const T (&v)[N], uint8_t*& p) { for (const T& e : v) statsWrite(e, p); }
+static_assert(offsetof(StatsData, wordC0) == 0xC0 && offsetof(StatsData, tradesDone) == 0xDC &&
+              offsetof(StatsData, radioTime) == 0xE4 && offsetof(StatsData, weaponKills) == 0x8E,
+              "the stats section is StatsData's fields back to back");
 // gVersionstr, copied into the header (__strcpy_chk into 0x20 bytes)
 constexpr char kVersion[] = " 3.0 (11:11:11 02/10/15)";
 static_assert(sizeof(StatsData) <= 0x2A0, "the stats section");
+}
+
+void SaveStats_FromBytes(StatsData& s, const uint8_t* p) {
+    statsFields(s, [&](auto& v) { statsRead(v, p); });
+}
+void SaveStats_ToBytes(uint8_t* p, const StatsData& s) {
+    statsFields(s, [&](const auto& v) { statsWrite(v, p); });
 }
 
 std::string SaveGame::fileName(int slot) {
@@ -39,6 +76,8 @@ bool SaveGame::init(const std::string& dataDir) {
     if (ok) {
         std::memcpy(tableA_, t.data() + 8, sizeof tableA_);
         std::memcpy(tableB_, t.data() + 8 + sizeof tableA_, sizeof tableB_);
+        le::fix(tableA_);
+        le::fix(tableB_);
     }
     loaded_ = false;
     autoLoad_ = true;
@@ -114,7 +153,7 @@ bool SaveGame::load(Game& game, int slot) {
     slot_ = (int8_t)slot;
     if (loadSlot(slot)) {
         loaded_ = true;
-        std::memcpy(&game.stats.data(), data_ + kStats, sizeof(StatsData));
+        SaveStats_FromBytes(game.stats.data(), data_ + kStats);
         restore(game);
         return true;
     }
@@ -167,7 +206,7 @@ void SaveGame::writeCode(Game& game) {
     }
     // cHotWire::Save: the hotwires per class (+0x101, four bytes) and the vehicle types hotwired (+0x154, 128 bits)
     std::memcpy(data_ + 0x101, game.hotwireAttempts, 4);
-    std::memcpy(data_ + 0x154, game.hotwireLearnt, 16);
+    for (int i = 0; i < 4; ++i) put<uint32_t>(data_, 0x154 + i * 4, game.hotwireLearnt[i]);
     // the clock six hours on, into the next day past midnight
     const TimeCycle& tc = game.world.timeCycle();
     int32_t time = (int32_t)tc.time() + (6 << 12);
@@ -190,7 +229,7 @@ void SaveGame::restore(Game& game) {
         const int16_t ammo = get<int16_t>(data_, 0x62 + 2 * i);
         if (ammo) game.giveWeapon(type, ammo, false);
     }
-    std::memcpy(game.hotwireLearnt, data_ + 0x154, 16);   // cHotWire::Load
+    for (int i = 0; i < 4; ++i) game.hotwireLearnt[i] = get<uint32_t>(data_, 0x154 + i * 4);   // cHotWire::Load
     std::memcpy(game.hotwireAttempts, data_ + 0x101, 4);
     TimeCycle& tc = game.world.timeCycle();
     tc.setTime((uint32_t)get<int32_t>(data_, 0x44));   // cTimeCycle::SetTime(t, false)
@@ -221,7 +260,7 @@ bool SaveGame::saveCurrent(Game& game, int slot, bool inPda, bool skipCode) {
     game.stats.incNumberOfTimesSaved();
     game.stats.calcCriminalRating();
     if (inPda) inPda_ = true;
-    std::memcpy(data_ + kStats, &game.stats.data(), sizeof(StatsData));
+    SaveStats_ToBytes(data_ + kStats, game.stats.data());
     void* f = nullptr;
     bool ok = OS_FileOpen(OS_AREA_DOCUMENTS, &f, fileName(slot).c_str(), OS_FILE_WRITE) == OS_OK;
     if (ok) {

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "markers.h"
+#include "os/le.h"
 #include "gfx/assets.h"
 #include "os/pak.h"
 #include "os/datafile.h"
@@ -23,6 +24,7 @@ bool Markers::load(const std::string& dataDir) {
     uint16_t gd[28];
     if (Assets_Pak().read(0, dir) && dir.size() >= sizeof gd) {
         std::memcpy(gd, dir.data(), sizeof gd);
+        le::fix(gd);
         if (Assets_Pak().read(gd[13], d) && d.size() >= 6) texture_ = d[4] | d[5] << 8;
     }
     return coloursOk_ && texture_ >= 0;

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "gamehud.h"
+#include "os/le.h"
 #include "game.h"
 #include "hud.h"
 #include "sound.h"
@@ -73,6 +74,7 @@ bool GameplayHud::init(const std::string& dir) {
     uint16_t gameDir[23];
     if (!Assets_Pak().read(0, directory) || directory.size() < sizeof gameDir) return false;
     std::memcpy(gameDir, directory.data(), sizeof gameDir);
+    le::fix(gameDir);
     if (!Assets_Pak().read(gameDir[22], map) || !map_.load(map)) return false;
     GameFs fs;
     if (!fs.open(dir) || !fs.read("SS_AlwaysLoaded.bin", defs) || !sprites_.parse(defs) ||

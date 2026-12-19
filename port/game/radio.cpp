@@ -9,6 +9,7 @@
 #include "audio/audio.h"
 #include "os/datafile.h"
 #include "os/gamefs.h"
+#include "os/le.h"
 #include "os/os.h"
 #include "text/gxt.h"
 #include <SDL.h>
@@ -612,9 +613,10 @@ void Radio::save() const {
     void* file = nullptr;
     if (OS_FileOpen(OS_AREA_DOCUMENTS, &file, "radio.dat", OS_FILE_WRITE) != OS_OK) return;
     uint32_t head[4] = {0x32524443, (uint32_t)stations_.size(), (uint32_t)selected_, (uint32_t)volume_};
+    le::fix(head);   // radio.dat is little-endian (the swap is its own inverse)
     OS_FileWrite(file, head, sizeof head);
     for (const auto& s : stations_) {
-        double values[2] = {s.position, s.listened}; OS_FileWrite(file, values, sizeof values);
+        double values[2] = {s.position, s.listened}; le::fix(values); OS_FileWrite(file, values, sizeof values);
     }
     OS_FileClose(file);
 }
@@ -624,11 +626,11 @@ void Radio::loadSave() {
     if (OS_FileOpen(OS_AREA_DOCUMENTS, &file, "radio.dat", OS_FILE_READ) != OS_OK) return;
     uint32_t head[4]{};
     bool valid = OS_FileSize(file) == (int)(16 + stations_.size() * 16) &&
-                 OS_FileRead(file, head, sizeof head) == OS_OK && head[0] == 0x32524443 &&
+                 OS_FileRead(file, head, sizeof head) == OS_OK && (le::fix(head), true) && head[0] == 0x32524443 &&
                  head[1] == stations_.size() && head[2] < stations_.size() && head[3] <= 10;
     std::vector<std::array<double, 2>> values(stations_.size());
     for (auto& value : values) if (valid) {
-        valid = OS_FileRead(file, value.data(), sizeof value) == OS_OK &&
+        valid = OS_FileRead(file, value.data(), sizeof value) == OS_OK && (le::fixn(value.data(), 2), true) &&
                 std::isfinite(value[0]) && value[0] >= 0 && std::isfinite(value[1]) && value[1] >= 0;
     }
     OS_FileClose(file);

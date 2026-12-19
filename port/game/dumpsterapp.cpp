@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
 #include "dumpsterapp.h"
+#include "os/le.h"
 #include "game.h"
 #include "hudtext.h"
 #include "lookups.h"
@@ -26,7 +27,7 @@ int16_t aTan2(int32_t a, int32_t b) {   // ATan2(cFixed, cFixed): atan2f(a, b) x
 
 uint16_t tableEntry(const std::vector<uint8_t>& t, int i) {   // a resource's table of words (0 past its end)
     uint16_t v = 0;
-    if ((size_t)(i + 1) * 2 <= t.size()) std::memcpy(&v, t.data() + i * 2, 2);
+    if ((size_t)(i + 1) * 2 <= t.size()) v = le::load<uint16_t>(t.data() + i * 2);
     return v;
 }
 }

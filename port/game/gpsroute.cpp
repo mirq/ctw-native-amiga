@@ -4,6 +4,7 @@
 #include "gpsroute.h"
 #include "game.h"
 #include "os/datafile.h"
+#include "os/le.h"
 #include "radar.h"
 #include "weaponhud.h"
 #include "fixedmath.h"
@@ -23,6 +24,7 @@ bool same(uint32_t a, uint32_t b) {
 namespace {
 
 struct ResolveEntry { int32_t x, y, x0, x1, y0, y1; };
+static_assert(sizeof(ResolveEntry) == 24, "gps_tables.bin record");
 std::vector<ResolveEntry> gResolve;
 uint8_t gPaletteMap[13];                                     // SetupSpritePalettes (qword_483518)
 float gRed[12] = {}, gGreen[12] = {}, gBlue[12] = {};        // Render (qword_483528, 483558, 483588)
@@ -290,8 +292,14 @@ bool LoadTables(const std::string& dataDir) {
     std::memcpy(gRed, t.data() + 21, 48);
     std::memcpy(gGreen, t.data() + 69, 48);
     std::memcpy(gBlue, t.data() + 117, 48);
+    le::fix(gRed);
+    le::fix(gGreen);
+    le::fix(gBlue);
     gResolve.resize((t.size() - kTablesHeader) / sizeof(ResolveEntry));
     std::memcpy(gResolve.data(), t.data() + kTablesHeader, gResolve.size() * sizeof(ResolveEntry));
+    for (ResolveEntry& e : gResolve) {
+        le::fix(e.x); le::fix(e.y); le::fix(e.x0); le::fix(e.x1); le::fix(e.y0); le::fix(e.y1);
+    }
     return true;
 }
 
@@ -958,8 +966,7 @@ void GpsRoute::process(Game& g) {
         return;
     }
     // the settings (code section +0xC), bit 24: the GPS markers on the road
-    uint64_t settings;
-    std::memcpy(&settings, g.saveGame.codeSection() + 0xC, sizeof settings);
+    const uint64_t settings = le::load<uint64_t>(g.saveGame.codeSection() + 0xC);
     const bool markers = settings >> 24 & 1;
     if (direct_) {   // straight between the two points
         entryCount_ = 0;

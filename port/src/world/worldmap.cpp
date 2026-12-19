@@ -4,6 +4,7 @@
 #include "worldmap.h"
 #include "gfx/assets.h"
 #include "gfx/model.h"
+#include "os/le.h"
 #include "os/pak.h"
 #include <algorithm>
 #include <cstring>
@@ -11,7 +12,7 @@
 
 template <class T> static bool rd(const std::vector<uint8_t>& b, size_t o, T* v) {
     if (o + sizeof(T) > b.size()) return false;
-    memcpy(v, &b[o], sizeof(T));
+    *v = le::load<T>(&b[o]);
     return true;
 }
 
@@ -32,11 +33,11 @@ void WorldAnim::step() {
 bool WorldMap::init() {
     std::vector<uint8_t> h;
     if (!Assets_Pak().read(1, h) || h.size() < 8 + (size_t)kRows * 0x76) return false;
-    memcpy(&seaModel_, &h[0], 2);
-    memcpy(&lakeModel_, &h[2], 2);
+    seaModel_ = le::load<uint16_t>(&h[0]);
+    lakeModel_ = le::load<uint16_t>(&h[2]);
     grid_.resize((size_t)kCols * kRows);
     for (int r = 0; r < kRows; ++r)
-        for (int c = 0; c < kCols; ++c) memcpy(&grid_[(size_t)r * kCols + c], &h[8 + (size_t)r * 0x76 + (size_t)c * 2], 2);
+        for (int c = 0; c < kCols; ++c) grid_[(size_t)r * kCols + c] = le::load<uint16_t>(&h[8 + (size_t)r * 0x76 + (size_t)c * 2]);
     return true;
 }
 
@@ -61,6 +62,8 @@ bool WorldMap::build(int c, int r, const std::map<WorldObjectKey, int>& skip, in
     int32_t tr[3];
     memcpy(rot, &b[0], 18);
     memcpy(tr, &b[20], 12);
+    le::fix(rot);
+    le::fix(tr);
     float M[3][3], T[3];
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) M[i][j] = rot[i * 3 + j] / 4096.f;
@@ -85,10 +88,9 @@ bool WorldMap::build(int c, int r, const std::map<WorldObjectKey, int>& skip, in
             size_t lo = light0 + (size_t)k * 20;
             if (lo + 20 > b.size()) break;
             int32_t p[4];
-            uint16_t id, col;
             memcpy(p, &b[lo], 16);
-            memcpy(&id, &b[lo + 16], 2);
-            memcpy(&col, &b[lo + 18], 2);
+            le::fix(p);
+            uint16_t id = le::load<uint16_t>(&b[lo + 16]), col = le::load<uint16_t>(&b[lo + 18]);
             int s = (int)(((int64_t)p[3] * 0xCCC) >> 12);   // cLight::Initalise: size * 0.8, capped at 1.0
             out.lights.push_back({p[0], p[1], p[2], (int16_t)std::min(s, 0x1000), col, id});
         }
@@ -103,6 +105,7 @@ bool WorldMap::build(int c, int r, const std::map<WorldObjectKey, int>& skip, in
             if (off + 0x30 > b.size() || b[off] != 'M' || b[off + 1] != 'G') continue;
             int32_t bb[6];
             memcpy(bb, &b[off + 0x10], sizeof bb);
+            le::fix(bb);
             WorldObjectKey key = {slot, bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]};
             if (!seenKeys.insert(key).second) continue;
             out.objects.push_back(key);
@@ -118,9 +121,7 @@ bool WorldMap::build(int c, int r, const std::map<WorldObjectKey, int>& skip, in
                 continue;
             }
 
-            uint16_t A, D;
-            memcpy(&A, &b[off + 2], 2);
-            memcpy(&D, &b[off + 6], 2);
+            uint16_t A = le::load<uint16_t>(&b[off + 2]), D = le::load<uint16_t>(&b[off + 6]);
             size_t need = 16 + (size_t)b[off + 4] * 32 + (size_t)D * 16 + (size_t)b[off + 5] * 12 + (size_t)A * 192;
             if (off + need > b.size()) continue;
             Model m;
@@ -137,6 +138,8 @@ bool WorldMap::build(int c, int r, const std::map<WorldObjectKey, int>& skip, in
                     WorldAnim::Track t;
                     memcpy(t.mask, &b[ao + (size_t)a * 192], 128);
                     memcpy(t.frames, &b[ao + (size_t)a * 192 + 128], 64);
+                    le::fix(t.mask);
+                    le::fix(t.frames);
                     wa.tracks.push_back(t);
                 }
                 anim = (int)out.anims.size();
