@@ -5,6 +5,7 @@
 // cGame::Process, and renders every display frame.
 #pragma once
 #include "carcam.h"
+#include "fpslabel.h"
 #include "cargens.h"
 #include "followcam.h"
 #include "gamehud.h"
@@ -461,6 +462,7 @@ public:
     } renderStyle;
     void applyGrade(int width, int height);   // postfx.cpp: the colour grade of renderStyle over the drawn world
     bool showDebug = false;              // the debug overlay (the F3 menu's Overlay page)
+    bool showFps = CTW_SHOW_FPS;         // the one-line frame-rate meter (port addition; on in the Amiga build)
     bool showCollision = false;          // collision and road diagnostics drawn in the world (same page)
     DevMenu devMenu;                     // F3: the developer menu (devmenu.h)
     // the game reads the keyboard: no mod text field or menu has it, and the developer menu is closed
@@ -521,6 +523,9 @@ private:
     void finishShortFrame();             // the effects, sound and plugin updates of a frame that ends early
     void processTimeCycle();
     void drawDebug(int width, int height);   // F3 (debughud.cpp)
+    void drawFps(int width, int height);     // the frame-rate meter (debughud.cpp)
+    std::u16string fpsText_;                 // its label, rebuilt twice a second (no per-frame allocation)
+    double fpsTextAt_ = 0;
     void killInVehicle(Vehicle& car);
     void updateDeath();
     bool arrested_ = false;

@@ -6,9 +6,11 @@
 #include "hud.h"
 #include "particles.h"
 #include "audio/audio.h"
+#include "os/os.h"
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,25 @@ struct Panel {
 };
 float units(int32_t q12) { return q12 / 4096.f; }
 float degrees(int16_t a) { return a * 360.f / 65536.f; }
+}
+
+// The frame-rate meter, top right (a port addition; CTW_SHOW_FPS). The label changes twice a second: readable, and
+// Hud_Text16 with a kept string allocates nothing per frame (Hud_Text converts to UTF-16 on every call).
+void Game::drawFps(int W, int H) {
+    (void)H;
+    const float s = 0.8f;
+    const double now = OS_TimeAccurate();
+    if (fpsText_.empty() || now - fpsTextAt_ >= 0.5 || now < fpsTextAt_) {
+        char buf[32];
+        FpsLabel(buf, sizeof buf, fps);
+        fpsText_.assign(buf, buf + strlen(buf));   // ASCII; same length each time, so the first buffer is reused
+        fpsTextAt_ = now;
+    }
+    static const float w = Hud_TextWidth("000 fps 000.0 ms", s);   // the widest label, measured once: the box stays
+    const float lh = Hud_LineHeight(s);
+    const float x = W - w - 12.f, y = 8.f;
+    Hud_Rect(x - 6, y - 4, w + 12, lh + 8, 0x0B0D12C0u);
+    Hud_Text16(x, y, s, 0xE6E8EEFFu, fpsText_);
 }
 
 void Game::drawDebug(int W, int H) {

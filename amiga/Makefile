@@ -47,6 +47,9 @@ endif
 endif
 OPT   ?= -O2
 DEFS  := -DNDEBUG
+ifneq ($(HOST),1)
+DEFS  += -DCTW_SHOW_FPS=1   # the on-screen frame-rate meter (port/game/fpslabel.h), off in the PC builds
+endif
 INCS  := -I$(PORT)/src -I$(PORT)/game -I$(PORT)/third_party/stb -I$(PORT)/third_party/minimp3 \
          -I$(PORT)/third_party/glad/include -I$(DEPS)/SDL2/include -I$(DEPS)/brotli/c/include
 WARN  := -Wall -Wno-unused-function
@@ -94,7 +97,7 @@ LIBS         := -Wl,--start-group $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_eng
 AUDIO_SRC  := src/audio_ahi.cpp
 AUDIO_OBJ  := $(patsubst %,$(BUILD)/amiga/%.o,$(AUDIO_SRC))
 
-TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge
+TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label
 
 .PHONY: all headless game dist hosttest ahitone test link-check clean
 all: $(BUILD)/libctw_engine.a $(BUILD)/libctw_gameplay.a $(BUILD)/GTACTW-headless

@@ -2348,6 +2348,7 @@ void Game::render(int W, int H) {
     Plugins_DrawHud(W, H);
     radio.renderApp(W, H, *this);
     renderPause(W, H);
+    if (showFps && !showDebug) drawFps(W, H);   // over everything, the pause menu included
     Hud_End();
     if (mapScreen.isOpen()) mapScreen.render(*this, W, H);   // the full-screen cMapApp map, over the HUD
     if (pdaOpen_) {   // the PDA shell (Gui::cPda) hosting CTW apps in the PDA's 1024x768 space
