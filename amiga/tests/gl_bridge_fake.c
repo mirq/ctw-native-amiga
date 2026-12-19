@@ -263,6 +263,7 @@ static void f_GetFloatv(GLcontext c, GLenum pname, GLfloat *out)
     case GL_COLOR_CLEAR_VALUE: for (i = 0; i < 4; i++) out[i] = 0.0f; break;
     case GL_ALPHA_TEST_REF: out[0] = fk.alphaRef; break;
     case GL_MODELVIEW_MATRIX: for (i = 0; i < 16; i++) out[i] = fk.mv[i]; break;
+    case GL_PROJECTION_MATRIX: for (i = 0; i < 16; i++) out[i] = fk.pr[i]; break;
     default: out[0] = 0.0f; fk_errors++; break;
     }
 }
@@ -286,6 +287,7 @@ void fk_reset(void)
     fk.texLimit = 2047;
     fk.unpackAlign = 4;
     fk.mv[0] = fk.mv[5] = fk.mv[10] = fk.mv[15] = 1.0f;
+    fk.pr[0] = fk.pr[5] = fk.pr[10] = fk.pr[15] = 1.0f;
     fk_n = 0; fk_errors = 0; fk_badcap = 0; fk_maxBlock = 0; fk_maxDraw = 0;
     g_inside = 0; g_count = 0;
 }

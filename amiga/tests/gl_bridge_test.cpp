@@ -29,6 +29,7 @@ void check(bool ok, const char* what, long a = 0, long b = 0) {
 void fresh() {
     fk_install();
     GlMiniGL_Install();
+    GlMiniGL_SetCulling(false);   // the tests below draw VBO data anywhere; culling has its own test
 }
 
 struct Block { long mode; std::vector<long> idx; };
@@ -1009,6 +1010,109 @@ void testCpuLighting() {
     GlMiniGL_SetCpuLighting(false);
 }
 
+// ---------------------------------------------------------------------------------------------- frustum culling
+int drawsLogged() {
+    int n = 0;
+    for (int i = 0; i < fk_n; ++i) n += fk_log[i].op == FK_DRAW;
+    return n;
+}
+void testCulling() {
+    fresh();
+    GlMiniGL_SetCulling(true);
+    // identity projection and modelview: the view is the cube [-1,1]^3
+    // four ranges of 12 vertices (the bridge does not cull ranges under 12): each a triangle repeated 4 times
+    static const float tri[4][9] = {
+        {-0.5f, -0.5f, 0, 0.5f, -0.5f, 0, 0, 0.5f, 0},   // range 0: inside
+        {3, 0, 0, 4, 0, 0, 3.5f, 1, 0},                  // range 1: right of the view
+        {0, 0, -5, 0.5f, 0, -5, 0, 0.5f, -6},            // range 2: beyond the far plane
+        {-2, 0, 0, 2, 0, 0, 0, 0.5f, 0},                 // range 3: crosses the view (no corner inside)
+    };
+    static float v[4 * 36];
+    for (int rg = 0; rg < 4; ++rg)
+        for (int k = 0; k < 4; ++k) std::memcpy(&v[rg * 36 + k * 9], tri[rg], sizeof tri[rg]);
+    GLuint vbo;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, (void*)0);
+    int before = drawsLogged();
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(drawsLogged() == before + 1);
+    glDrawArrays(GL_TRIANGLES, 12, 12);
+    glDrawArrays(GL_TRIANGLES, 24, 12);
+    CHECK2(drawsLogged() == before + 1, drawsLogged() - before, 0);   // both outside one plane: dropped
+    glDrawArrays(GL_TRIANGLES, 36, 12);
+    CHECK(drawsLogged() == before + 2);   // straddles the view: drawn
+    glDrawArrays(GL_TRIANGLES, 12, 12);     // again, from the kept box: still dropped
+    CHECK(drawsLogged() == before + 2);
+    unsigned long drawn, culled;
+    GlMiniGL_CullStats(&drawn, &culled);
+    CHECK2(drawn == 2 && culled == 3, (long)drawn, (long)culled);
+
+    // the modelview moves the outside range into view
+    const float shift[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -3.5f, 0, 0, 1};
+    std::memcpy(fk.mv, shift, sizeof fk.mv);
+    glDrawArrays(GL_TRIANGLES, 12, 12);
+    CHECK(drawsLogged() == before + 3);
+    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    std::memcpy(fk.mv, identity, sizeof fk.mv);
+
+    // new data in the buffer: the kept boxes are dropped and measured again
+    float moved[sizeof v / sizeof v[0]];
+    std::memcpy(moved, v, sizeof v);
+    for (int k = 0; k < 4; ++k) std::memcpy(&moved[36 + k * 9], tri[0], sizeof tri[0]);   // range 1 now inside
+    // (same size: glBufferData with the same size must still drop the kept boxes)
+    glBufferData(GL_ARRAY_BUFFER, sizeof moved, moved, GL_STATIC_DRAW);
+    glVertexPointer(3, GL_FLOAT, 0, (void*)0);
+    glDrawArrays(GL_TRIANGLES, 12, 12);
+    CHECK(drawsLogged() == before + 4);
+
+    // client memory (no VBO) and culling off: never dropped
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexPointer(3, GL_FLOAT, 0, v);
+    glDrawArrays(GL_TRIANGLES, 12, 12);
+    CHECK(drawsLogged() == before + 5);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    glVertexPointer(3, GL_FLOAT, 0, (void*)0);
+    GlMiniGL_SetCulling(false);
+    glDrawArrays(GL_TRIANGLES, 12, 12);
+    CHECK(drawsLogged() == before + 6);
+    GlMiniGL_SetCulling(true);
+
+    // a deleted buffer whose name comes back with other data: measured anew
+    glDeleteBuffers(1, &vbo);
+    GLuint again;
+    glGenBuffers(1, &again);
+    glBindBuffer(GL_ARRAY_BUFFER, again);
+    glBufferData(GL_ARRAY_BUFFER, sizeof moved, moved, GL_STATIC_DRAW);
+    glVertexPointer(3, GL_FLOAT, 0, (void*)0);
+    glDrawArrays(GL_TRIANGLES, 12, 12);   // inside in the new data
+    CHECK2(again == vbo && drawsLogged() == before + 7, (long)again, drawsLogged() - before);
+
+    // perspective: a range behind the eye (clip w < 0) is dropped, one in front is drawn
+    const float persp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.02f, -1, 0, 0, -0.2f, 0};   // near 0.1, far 10
+    std::memcpy(fk.pr, persp, sizeof fk.pr);
+    const float back[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1};    // object 5 units behind the eye
+    const float front[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1};  // 5 units in front
+    std::memcpy(fk.mv, back, sizeof fk.mv);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(drawsLogged() == before + 7);
+    std::memcpy(fk.mv, front, sizeof fk.mv);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(drawsLogged() == before + 8);
+    const float id16[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    std::memcpy(fk.mv, id16, sizeof fk.mv);
+    std::memcpy(fk.pr, id16, sizeof fk.pr);
+
+    // ranges under 12 vertices are never tested
+    glDrawArrays(GL_TRIANGLES, 12, 3);
+    CHECK(drawsLogged() == before + 9);
+    CHECK(fk_errors == 0);
+    GlMiniGL_SetCulling(false);
+}
+
 int main() {
     testDrawTriangles();
     testDrawStrip();
@@ -1031,6 +1135,7 @@ int main() {
     testQueriesAndShutdown();
     testMisc();
     testCpuLighting();
+    testCulling();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -21,6 +21,10 @@ void GlMiniGL_Shutdown();
 // Evergreen minigl68k refuses lit draws). Off until the host turns it on; kept across GlMiniGL_Install.
 void GlMiniGL_SetCpuLighting(bool on);
 bool GlMiniGL_CpuLighting();
+// Frustum culling of VBO draws (features/bridge-culling): on after GlMiniGL_Install unless CTW_CULL=0. Counts of
+// tested draws that were drawn / dropped since the install.
+void GlMiniGL_SetCulling(bool on);
+void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);
 
 // Texture names handed out by MiniGL (its limit is 2047 live names): live now, the highest count seen, and how many
 // names glGenTextures could not supply (the game then holds name 0).

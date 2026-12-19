@@ -47,6 +47,7 @@ typedef struct {
     int unpackAlign;
     unsigned texLimit;     /* names MiniGL hands out (2047); glGenTextures leaves the slots alone beyond it */
     float mv[16];          /* GL_MODELVIEW_MATRIX the fake answers (column-major; identity after fk_reset) */
+    float pr[16];          /* GL_PROJECTION_MATRIX, likewise */
     const void *cptr;      /* glColorPointer */
     int csize; unsigned ctype; int cstride;
     int colorArray;        /* GL_COLOR_ARRAY enabled */

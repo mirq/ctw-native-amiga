@@ -41,6 +41,7 @@
 
 void GlMiniGL_Install();   // gl_minigl_emul.cpp: the GL table over MiniGL; call after mglCreateContext
 void GlMiniGL_SetCpuLighting(bool on);   // gl_minigl_emul.cpp: GL lighting computed by the bridge
+void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);   // gl_minigl_emul.cpp
 void GlMiniGL_Shutdown();  // gl_minigl_emul.cpp: frees the bridge buffers; before mglDeleteContext
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);  // gl_minigl_emul.cpp
 void AudioAhi_CloseAll();  // audio_ahi.cpp: closes the AHI device if the game left it open (it never calls Audio_Shutdown)
@@ -327,6 +328,9 @@ void Host_Shutdown() {
         unsigned live = 0, high = 0, fails = 0;
         GlMiniGL_TextureStats(&live, &high, &fails);
         std::fprintf(stderr, "textures: %u live, %u most at once, %u names refused (limit 2047)\n", live, high, fails);
+        unsigned long drawn = 0, culled = 0;
+        GlMiniGL_CullStats(&drawn, &culled);
+        std::fprintf(stderr, "culling: %lu buffer draws drawn, %lu outside the view dropped\n", drawn, culled);
         GlMiniGL_Shutdown();
         mglDeleteContext();
         g_context = false;

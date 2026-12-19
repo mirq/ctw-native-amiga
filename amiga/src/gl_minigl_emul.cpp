@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 void GlNull_InstallDefaults();
@@ -301,6 +302,7 @@ void GLAD_API_PTR w_Vertex2s(GLshort x, GLshort y) { imAdd((GLfloat)x, (GLfloat)
 // array that points into it: a buffer that moves (glBufferData with another size) re-points those arrays at once,
 // and a buffer deleted while an array still uses it is orphaned (kept until the array is pointed elsewhere).
 struct Buf { unsigned char* data = nullptr; size_t size = 0; bool used = false; };
+void cullForget(GLuint buf);   // frustum culling, below: a buffer's kept boxes are dropped when its data changes
 std::vector<Buf> g_bufs;   // index = name; [0] unused. Grows only in glGenBuffers (load time).
 std::vector<unsigned char*> g_orphans;
 GLuint g_arrayBuffer = 0;
@@ -350,6 +352,7 @@ void GLAD_API_PTR w_DeleteBuffers(GLsizei n, const GLuint* names) {
     for (GLsizei i = 0; i < n; ++i) {
         Buf* b = bufOf(names[i]);
         if (!b) continue;
+        cullForget(names[i]);
         bool referenced = false;
         for (ArrayState* a : {&g_vArr, &g_nArr, &g_tArr})
             if (a->buf == names[i]) {   // MiniGL keeps its pointer: it stays valid, owned by the orphan list
@@ -371,6 +374,7 @@ void GLAD_API_PTR w_BufferData(GLenum target, GLsizeiptr size, const void* data,
     if (target != GL_ARRAY_BUFFER) return;
     Buf* b = bufOf(g_arrayBuffer);
     if (!b || size < 0) return;
+    cullForget(g_arrayBuffer);   // new contents: the boxes of its ranges are measured again
     if (!b->data || b->size != (size_t)size) {
         unsigned char* old = b->data;
         b->data = size ? (unsigned char*)std::malloc((size_t)size) : nullptr;
@@ -415,6 +419,89 @@ void freeBuffers() {
     std::vector<unsigned char*>().swap(g_orphans);
     g_arrayBuffer = 0;
     g_vArr = g_nArr = g_tArr = ArrayState{};
+}
+
+// ------------------------------------------------------------------------------------------ frustum culling
+// Renderer stage 2a (features/bridge-culling): a VBO range's bounding box is kept from its first draw; a later draw
+// whose box lies entirely outside one clip plane is dropped before lighting and before MiniGL. Conservative: what GL
+// would clip away completely is all that is skipped. CTW_CULL=0 turns it off.
+struct Box { float lo[3], hi[3]; bool valid; uint32_t gen; };
+struct Culling {
+    bool on = true;
+    std::unordered_map<uint64_t, Box> boxes;   // (buffer, first, count) -> box; grows when a range is first drawn
+    std::vector<uint32_t> gen;                 // per buffer name: bumped when its data changes (a box of an older
+                                               // generation is measured again)
+    unsigned long drawn = 0, culled = 0;
+};
+Culling g_cull;
+
+inline bool cullKey(GLuint buf, GLint first, GLsizei count, uint64_t* key) {
+    if (buf >= (1u << 16) || first < 0 || first >= (1 << 24) || count <= 0 || count >= (1 << 24)) return false;
+    *key = (uint64_t)buf << 48 | (uint64_t)first << 24 | (uint64_t)count;
+    return true;
+}
+void cullForget(GLuint buf) {   // the buffer's data changed or it was deleted: O(1), its boxes become stale
+    if (buf >= g_cull.gen.size()) g_cull.gen.resize((size_t)buf + 1, 0);   // grows with glGenBuffers' names (load)
+    ++g_cull.gen[buf];
+}
+inline uint32_t cullGen(GLuint buf) { return buf < g_cull.gen.size() ? g_cull.gen[buf] : 0; }
+
+// True when the draw can be skipped.
+bool cullDraw(GLenum mode, GLint first, GLsizei count) {
+    // VBO ranges at offset 0 only (the key has no offset or stride; the world's blocks are drawn so), and not the
+    // tiny ranges of debug paths (one triangle per draw would fill the cache)
+    if (!g_cull.on || g_im.in || !g_vArr.buf || g_vArr.off != 0 || g_vArr.type != GL_FLOAT || g_vArr.size < 3 ||
+        count < 12)
+        return false;
+    if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN && mode != GL_QUADS) return false;
+    uint64_t key;
+    if (!cullKey(g_vArr.buf, first, count, &key)) return false;
+    auto it = g_cull.boxes.find(key);
+    const uint32_t gen = cullGen(g_vArr.buf);
+    if (it == g_cull.boxes.end() || it->second.gen != gen) {
+        Box b{{0, 0, 0}, {0, 0, 0}, false, gen};
+        const unsigned char* p = (const unsigned char*)arrayPointer(g_vArr);
+        const Buf* buf = bufOf(g_vArr.buf);
+        const size_t stride = g_vArr.stride ? (size_t)g_vArr.stride : (size_t)g_vArr.size * sizeof(float);
+        if (p && buf && g_vArr.off + ((size_t)first + (size_t)count - 1) * stride + 3 * sizeof(float) <= buf->size) {
+            for (GLsizei i = 0; i < count; ++i) {
+                const float* v = (const float*)(p + ((size_t)first + (size_t)i) * stride);
+                for (int k = 0; k < 3; ++k) {
+                    if (!b.valid || v[k] < b.lo[k]) b.lo[k] = v[k];
+                    if (!b.valid || v[k] > b.hi[k]) b.hi[k] = v[k];
+                }
+                b.valid = true;
+            }
+        }
+        it = g_cull.boxes.insert_or_assign(key, b).first;
+    }
+    const Box& b = it->second;
+    if (!b.valid) return false;
+    float mv[16], pr[16], m[16];
+    r.GetFloatv(GL_MODELVIEW_MATRIX, mv);
+    r.GetFloatv(GL_PROJECTION_MATRIX, pr);
+    for (int c = 0; c < 4; ++c)   // m = pr * mv, column-major
+        for (int rr = 0; rr < 4; ++rr)
+            m[c * 4 + rr] = pr[rr] * mv[c * 4] + pr[4 + rr] * mv[c * 4 + 1] + pr[8 + rr] * mv[c * 4 + 2] +
+                            pr[12 + rr] * mv[c * 4 + 3];
+    unsigned outside = 0x3F;   // bit per plane: every corner is outside it so far
+    for (int corner = 0; corner < 8 && outside; ++corner) {
+        const float x = (corner & 1) ? b.hi[0] : b.lo[0], y = (corner & 2) ? b.hi[1] : b.lo[1],
+                    z = (corner & 4) ? b.hi[2] : b.lo[2];
+        const float cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13],
+                    cz = m[2] * x + m[6] * y + m[10] * z + m[14], cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+        unsigned o = 0;
+        if (cx < -cw) o |= 1;
+        if (cx > cw) o |= 2;
+        if (cy < -cw) o |= 4;
+        if (cy > cw) o |= 8;
+        if (cz < -cw) o |= 16;
+        if (cz > cw) o |= 32;
+        outside &= o;
+    }
+    if (outside) { ++g_cull.culled; return true; }
+    ++g_cull.drawn;
+    return false;
 }
 
 // ------------------------------------------------------------------------------------------ lighting on the CPU
@@ -627,6 +714,7 @@ void drawFanChunks(GLint first, GLsizei count) {
 void drawArraysSplit(GLenum mode, GLint first, GLsizei count);
 
 void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
+    if (cullDraw(mode, first, count)) return;
     const bool lit = litArrays(first, count);
     drawArraysSplit(mode, first, count);
     if (lit) litArraysDone();
@@ -1242,10 +1330,13 @@ void GlMiniGL_Shutdown() {
     freeBuffers();
     std::vector<unsigned char>().swap(g_scratch);
     std::vector<unsigned char>().swap(g_lit.colors);
+    g_cull = Culling{};
     GlNull_InstallDefaults();   // GL calls after this reach harmless stubs, not the closed library
 }
 
 void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
+void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
+void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled) { *drawn = g_cull.drawn; *culled = g_cull.culled; }
 bool GlMiniGL_CpuLighting() { return g_lit.cpu; }
 
 unsigned GlMiniGL_LiveTextures() { return g_liveCount; }
@@ -1284,6 +1375,9 @@ void GlMiniGL_Install() {
     g_scratch.reserve(256 * 256 * 2);
     seedState();
     litReset();
+    g_cull = Culling{};
+    g_cull.boxes.reserve(4096);
+    if (const char* e = getenv("CTW_CULL")) g_cull.on = std::strcmp(e, "0") != 0;
 
     glad_glBegin = w_Begin;
     glad_glEnd = w_End;
