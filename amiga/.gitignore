@@ -1,2 +1,5 @@
 deps/
 build/
+build-host/
+*.log
+__pycache__/

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// See LICENSE in the repository root.
+// The game's OpenGL on minigl68k (R200 frontend): glad's pointer table filled with C thunks onto MiniGL's dispatch
+// (generated, gl_minigl_thunks.c / gl_minigl_install.cpp by tools/gen_gltable.py --minigl) and the hand-written
+// emulation of what MiniGL lacks or limits (gl_minigl_emul.cpp). Nothing here includes MiniGL's headers: they clash
+// with glad's.
+#ifndef _AMIGA_GL_MINIGL_EMUL_H_
+#define _AMIGA_GL_MINIGL_EMUL_H_
+
+#include <cstddef>
+
+// Fills every glad_gl* pointer the port uses. Call once, after MiniGL is open and its context exists (the state
+// shadow is seeded from the context) and before the first GL call. Needs the generated GlNull_InstallDefaults().
+void GlMiniGL_Install();
+
+// Frees what the bridge owns (the emulated buffer objects, the upload scratch). Call before mglDeleteContext; the
+// bridge can be installed again afterwards. The GL pointers must not be used after this.
+void GlMiniGL_Shutdown();
+
+// Texture names handed out by MiniGL (its limit is 2047 live names): live now, the highest count seen, and how many
+// names glGenTextures could not supply (the game then holds name 0).
+unsigned GlMiniGL_LiveTextures();
+void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);
+
+// Generated: points glad's pointers at the thunks for the functions MiniGL has, and fills g_mglx.
+void GlMiniGL_InstallThunks();
+
+// MiniGL calls the emulation makes that the game does not (generated thunks; see EXTRAS in gen_gltable.py).
+struct MglExtra {
+    void (*ActiveTextureARB)(unsigned int unit);
+    void (*LightModelf)(unsigned int pname, float param);
+    void (*ArrayElement)(int index);
+};
+extern MglExtra g_mglx;
+
+// MiniGL's limits and token values. The bridge keeps Begin/End blocks and glDrawArrays counts at or under
+// kMglMaxVertices, the smaller of the two builds' MAX_VERTICES (4096 in classic_68k, 8192 in backend_r200/library,
+// which is what minigl68k.library is built from). Textures: MAX_TEXTURES 2048 names, R200_MAX_TEXTURE_DIMENSION 2048.
+enum {
+    kMglMaxVertices = 4096,
+    kMglMaxTextureSize = 2048,
+    kMglUnsignedShort565 = 0x701A,       // MGL_UNSIGNED_SHORT_5_6_5: R5 G6 B5
+    kMglUnsignedShortArgb4444 = 0x701B,  // MGL_UNSIGNED_SHORT_4_4_4_4: A4 R4 G4 B4 (r200_texture.c ConvertPixel),
+                                         // NOT GL's R4 G4 B4 A4
+};
+
+// Pure helpers, exposed for the test (tests/gl_bridge_test.cpp).
+// Bytes of DXT data for a width x height level (0x83F0..0x83F3; 0 when the format or size is not valid).
+size_t GlMiniGL_DxtBytes(unsigned int format, int width, int height);
+// Decodes DXT1/3/5 into 16-bit texels written as big-endian halfwords: RGB565 for 0x83F0, ARGB4444 for the others.
+// `out` holds width*height halfwords (row-major, no padding). False when `size` is too small or the format is no DXT.
+bool GlMiniGL_DecodeDxt(unsigned int format, int width, int height, const unsigned char* data, int size,
+                        unsigned char* out);
+// RGBA5551 (GL_UNSIGNED_SHORT_5_5_5_1) and RGBA4444 (GL_UNSIGNED_SHORT_4_4_4_4) halfwords, host order -> the ARGB4444
+// MiniGL reads (host order). `in` and `out` may not overlap.
+void GlMiniGL_Convert5551ToArgb4444(const unsigned short* in, unsigned short* out, unsigned long count);
+void GlMiniGL_ConvertRgba4444ToArgb4444(const unsigned short* in, unsigned short* out, unsigned long count);
+
+#endif  // _AMIGA_GL_MINIGL_EMUL_H_

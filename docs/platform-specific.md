@@ -11,10 +11,20 @@ current: every workaround in amiga/ points here or says the same thing next to t
   read in bulk from a file keeps a static_assert(sizeof); the m68k build compiling is the layout check.
 - **int32_t is long** on m68k-amigaos. The build forces it to int (amiga/Makefile, INT32) because the port mixes
   int32_t and int in std::min/max. Same size and ABI; GCC's own __INT32_MAX__ / INT32_C stay long-typed.
-- **newlib locks are no-ops**: every __retarget_lock_* in libc.a is a bare rts, and malloc/free call the unlocked
-  allocator directly (not through __malloc_lock). Any second task (the AHI audio process) needs
-  amiga/src/amiga_locks.cpp (allocator entry points under an exec semaphore) and the stdio lock (ld --wrap).
-- **errno / _impure_ptr are shared** by all tasks (one global struct _reent).
+- **newlib locking needs -pthread.** The toolchain's newlib has real locks only with `-pthread`: gcc then links
+  `newlib-threads.o`, which replaces the empty `__retarget_lock_*`, `__retarget_flockfile` / `__retarget_stdio_lock`
+  and `_malloc_r` / `_free_r`, and gives each libgcc thread its own `_reent` (errno included). Without it every lock
+  is a bare rts. amiga/ builds everything with `-pthread`. The audio callback runs in a `std::thread` (a DOS process
+  from libgcc's `__gthread_create`), never a raw CreateNewProc: only gthreads get their own `_reent`, C++ exception
+  globals and thread-locals. Lock order: mixer semaphore, then libc locks; nothing takes the mixer lock inside libc.
+- **Stack:** newlib's startup runs main on whatever stack the Shell / Workbench gave (Shell default 4 KB) and has no
+  knob. Every program links src/amiga_stack.cpp with `-Wl,--wrap=main`: below 1 MB it StackSwaps onto 1 MB of its
+  own (AllocVec) and runs the real main there. StackSwap updates tc_SPLower/Upper, which `__gthread_create` copies
+  for a new thread (at least 32 KB, no knob) and the audio open checks (refuses below 64 KB). The swapped section
+  must not push anything (GCC popped main's arguments after the second swap: the call is in its own function). A
+  direct exit() from inside main leaves the 1 MB block allocated (the port returns from main). The `$STACK:` cookie
+  in amiga_os.cpp is kept for systems that honour it (then no swap happens). Under vamos give `-H disable -m 65536`
+  (its default RAM cannot hold the stack).
 - **usleep is Delay(ceil(us / 20000))**: 20 ms granularity. Never rely on sub-tick sleeps.
 - **CLOCK_MONOTONIC** reads timer.device (microsecond class); CLOCK_REALTIME has 20 ms resolution.
 - **std::filesystem::relative / canonical** do not understand volume paths (PROGDIR:data, DH1:x): they treat them as
@@ -44,3 +54,66 @@ current: every workaround in amiga/ points here or says the same thing next to t
     host path for PROGDIR:), which only affects the save directory at exit.
 - **No emulator has the Radeon**: the renderer and the display host run only on the real machine. The workspace
   rule "FS-UAE run on 68000 and 68020 configs" cannot apply to this program (68060 + FPU + 256 MB + RTG only).
+
+## Display and input host (amiga/src/host_amiga.cpp, amiga_keys.*)
+- **Screen:** minigl68k (`MiniGLOpen`, `PROGDIR:Libs` first). Fullscreen 16-bit with 3 buffers by default;
+  `CTW_WINDOW=1` gives a 32-bit window with 2 buffers (16-bit in a window costs ~180 ms a frame in P96's
+  conversion). Size `CTW_SCREEN=WxH`, default 640x360 if a P96 mode of that size exists, else 640x480.
+  `OS_ScreenGetWidth/Height` are the input window's inner size, not the requested size.
+- **Input window:** MiniGL's own window (`mglGetInputWindowHandle`), opened with IDCMP_RAWKEY (fullscreen) or
+  IDCMP_CLOSEWINDOW (window) only. `ModifyIDCMP` replaces the flags, so the host ORs in RAWKEY | MOUSEBUTTONS |
+  MOUSEMOVE | DELTAMOVE | ACTIVEWINDOW | INACTIVEWINDOW and restores the original value at shutdown; a failing
+  `ModifyIDCMP` fails `Host_Init`. `SetMouseQueue(32)`: the default queue of 5 loses DELTAMOVE deltas at a low frame
+  rate. `WFLG_REPORTMOUSE` and `WFLG_RMBTRAP` are set under Forbid (the right button must reach the game in a window
+  too) and restored at shutdown. Every message is replied to; the queue is drained before the window goes.
+- **Hidden pointer:** MiniGL's `mglSetPointer` passes two static words, not a valid sprite (a 1-row sprite needs 6
+  words in chip RAM). The host allocates 6 zeroed words in MEMF_CHIP and calls `SetPointer` / `ClearPointer`
+  itself; `ClearPointer` runs before the window goes, then the sprite is freed.
+- **Focus:** ACTIVEWINDOW / INACTIVEWINDOW are processed in queue order; deactivation releases all held keys and
+  buttons and drops relative mode.
+- **Mouse position:** 1:1 with the drawable, clamped, never scaled (MiniGL presents with an unscaled ClipBlit). A
+  window is locked to its size with `WindowLimits`.
+- **Keys:** positional table (raw code -> SDL scancode, up-code = code | 0x80), autorepeat ignored. Text from
+  `MapRawKey` (Latin-1 -> UTF-8); CSI sequences (0x9B ...) and control codes are no text; backspace is '\b'.
+- **Wheel:** NewMouse sends 0x7A / 0x7B as a press and a release (0xFA / 0xFB) per notch; only the press counts.
+- **Unverified:** extended codes of USB/Poseidon keyboards (0x47 Insert, 0x48 PgUp, 0x49 PgDn, 0x4B F11, 0x6B-0x6F,
+  0x70 Home, 0x71 End). 0x00-0x67 are the standard Amiga keyboard.
+- **Fullscreen toggle needs a restart:** recreating the context loses every texture, so the toggle prints a note and
+  changes nothing; `CTW_WINDOW=1` selects the window at start.
+- **Not done:** joystick / CD32 pad (lowlevel.library); touch is off.
+- **Build quirk:** `minigl_dispatch.h` declares `atexit` with C++ linkage, which conflicts with newlib;
+  `host_amiga.cpp` includes it under `#define atexit mgl_unused_atexit`.
+
+## minigl68k (backend_r200) behaviour the GL bridge handles
+minigl68k.library is built from backend_r200/library. amiga/src/gl_minigl_emul.cpp hides these from the game; the
+fake in amiga/tests/gl_bridge_fake.c enforces them in `make test`.
+- **16-bit textures:** R5G6B5 for GL_UNSIGNED_SHORT_5_6_5, and ARGB4444 (A in the top nibble, r200_texture.c
+  ConvertPixel) for MiniGL's 4444, where GL's GL_UNSIGNED_SHORT_4_4_4_4 is RGBA. The bridge rotates RGBA4444 into
+  ARGB, converts 5551 to ARGB4444 and decodes DXT on the CPU (DXT1 RGB -> 565, DXT1 alpha/3/5 -> ARGB4444), following
+  GL_UNPACK_ALIGNMENT, uploading packed and restoring the game's alignment.
+- **Data files** (amiga/tools/prepare_amiga.py) hold GL-standard RGBA4444 (0x8033) / RGB565 (0x8363), little-endian;
+  texload.cpp swaps them to host order, the bridge rotates 4444 to ARGB.
+- **Vertex limits:** the backend takes 8192 vertices per Begin/End block and per glDrawArrays (4096 in the classic_68k
+  copy) and drops or refuses more. The bridge keeps to 4096, splitting at primitive boundaries (strips repeat 2
+  vertices, fans the first and last, line strips the last).
+- **No stencil buffer:** glStencil* are no-ops, GL_STENCIL_TEST is shadowed (the HUD minimap is not clipped).
+- **Colour mask:** MiniGL refuses a FALSE flag. All FALSE is emulated with GL_BLEND + glBlendFunc(GL_ZERO, GL_ONE), so
+  depth is still written; the game's own blend state is shadowed and restored at the unmask. Partial masks are dropped.
+- **Wrap mode:** GL_CLAMP_TO_EDGE (0x812F) is refused: mapped to GL_CLAMP. GL_TEXTURE_MAX_LEVEL is dropped.
+- **GL_VIEWPORT** is not answered by glGetIntegerv (glGetFloatv answers it): the bridge answers from its shadow.
+- **Current colour** is stored packed 8-bit: the bridge answers glGetFloatv(GL_CURRENT_COLOR) with the value set.
+- **Textures:** at most 2047 live names; glGenTextures leaves outputs untouched when they run out (the bridge zeroes
+  them and counts failures, printed at exit). Largest level 2048x2048. 2 texture units.
+- **No glGetTexImage, shaders, framebuffer objects or VBOs:** emulated or failed as the null GL does (VBOs are
+  fast-RAM copies behind client pointers).
+
+## Texture data (amiga/tools/prepare_amiga.py)
+- **16-bit contract:** the converted game.pak holds textures as 565 (0x8363, opaque) or 4444 (0x8033, alpha), plus
+  8-bit luminance (0x1909 / 0x190A) and PNG (0xBEEF) where the size budget left them. Texels are GL-standard
+  (GL_UNSIGNED_SHORT_5_6_5, GL_UNSIGNED_SHORT_4_4_4_4 = RGBA), little-endian like every game file; texload.cpp swaps
+  them to host order and the bridge rotates 4444 to minigl68k's ARGB. 5551, DXT, PVRTC are removed; dxt.bin is an
+  empty table and the loader falls through to game.pak.
+- **Sizes:** never above 2048 (R200). World/model textures (UVs normalised) at most 512 (256 with --halve-world);
+  every texture whose pixel size the game reads keeps its size (gGameDir entries 7, 9, 10, 12, 13, 22, 23, 26).
+- **game.pak addressing:** u16 page offsets, 4 segments: at most 1 GiB, a resource under 65536 pages. A 0xFFFF entry
+  makes the previous id unreadable (pak.cpp sizeBytes), so absent ids are written as zero-size resources.

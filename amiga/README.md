@@ -21,7 +21,9 @@ cd amiga
 ./fetch-deps.sh          # SDL2 2.30.9 headers and brotli 1.1.0, the versions port/CMakeLists.txt pins
 make -j8                 # build/libctw_engine.a, build/libctw_gameplay.a
 make test                # m68k tests under vamos
-make link-check          # links GTACTW; build/undefined.txt lists what the Amiga layer must still provide
+make game hosttest ahitone   # the real programs (needs MINIGL=path to the minigl68k tree for its headers and client stub)
+make dist                 # build/dist/ for the hardware tests (HARDWARE-TEST.md)
+make link-check           # links the port with only the platform layer; build/undefined.txt lists what is missing
 ```
 
 `TOOLCHAIN=...` points the Makefile at another install, `OPT=...` changes `-O2`, and `UIFONTS_EMBED=1` embeds the
@@ -45,12 +47,15 @@ see `THIRD_PARTY.md`; without it the interface uses the game's own font).
 | --- | --- |
 | 1. Fork and build layer (`amiga/`) | done |
 | 2. Compile fixes: everything in `port/src` and `port/game` compiles for the 68060 | done |
-| 3. Host-side converter: big-endian tables, 16-bit textures at half size, radio | to do |
-| 4. Endian and alignment pass on the loaders (pak, wad, models, world, collision) | to do |
-| 5. Headless logic benchmark: `Game::tick()` on the real 68060 | to do |
-| 6. Amiga platform layer: the 52 symbols in `build/undefined.txt` (P96 screen, input, timer, AHI, files) | to do |
-| 7. Renderer: resident vertex buffers on the Radeon, culling, no post effects | to do |
-| 8. Tuning on the hardware | to do |
+| 3. Host-side converter `tools/prepare_amiga.py`: 16-bit textures, no DXT/PVRTC, world textures capped | done |
+| 4. Endian and alignment pass on the loaders: m68k traces identical to the PC in 5 scenarios | done |
+| 5. Headless logic benchmark (`CTW_BENCH`, HARDWARE-TEST.md) | built, needs the real 68060 |
+| 6. Amiga platform layer: MiniGL screen and input (`host_amiga.cpp`), AHI audio, newlib locks | done, untested on hardware |
+| 7. Renderer: stage 1 GL bridge onto minigl68k (`gl_minigl_emul.cpp`); stage 2 culling + resident buffers | stage 1 done |
+| 8. Tuning on the hardware | needs the real machine |
+
+`make dist` collects the four programs for the machine; HARDWARE-TEST.md says what to run and what to send back.
+Platform quirks: `docs/platform-specific.md`. Feature plans and review logs: `features/`.
 
 ## Following upstream
 

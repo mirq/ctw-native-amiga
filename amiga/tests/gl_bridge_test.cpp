@@ -1,0 +1,899 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// See LICENSE in the repository root.
+// Test of amiga/src/gl_minigl_emul.cpp over a recording stand-in for minigl68k's dispatch table (gl_bridge_fake.c,
+// which enforces MiniGL's 4096-vertex limits). The real thunks (generated C, compiled against MiniGL's headers) sit
+// between the two, so the whole bridge runs: glad pointer -> emulation -> thunk -> dispatch table -> fake.
+// Built for the m68k and run under vamos (make test); needs no game data and no hardware.
+#include <glad/gl.h>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "gl_bridge_fake.h"
+#include "gl_minigl_emul.h"
+
+namespace {
+int g_fail = 0;
+int g_checks = 0;
+void check(bool ok, const char* what, long a = 0, long b = 0) {
+    ++g_checks;
+    if (!ok) {
+        ++g_fail;
+        std::printf("FAIL %s (%ld, %ld)\n", what, a, b);
+    }
+}
+#define CHECK(c) check((c), #c)
+#define CHECK2(c, a, b) check((c), #c, (long)(a), (long)(b))
+
+void fresh() {
+    fk_install();
+    GlMiniGL_Install();
+}
+
+struct Block { long mode; std::vector<long> idx; };
+// Begin ... End blocks from the log. A vertex is identified by its x (vertex events) or its index (ArrayElement).
+std::vector<Block> blocks() {
+    std::vector<Block> out;
+    for (int i = 0; i < fk_n; ++i) {
+        const FkEvent& e = fk_log[i];
+        if (e.op == FK_BEGIN) out.push_back(Block{e.a, {}});
+        else if (e.op == FK_VERTEX) out.back().idx.push_back((long)e.f[0]);
+        else if (e.op == FK_ELEM) out.back().idx.push_back(e.a);
+    }
+    return out;
+}
+
+using Tri = std::array<long, 3>;
+void stripTris(const std::vector<long>& v, std::vector<Tri>& out) {
+    for (size_t j = 0; j + 2 < v.size(); ++j)
+        out.push_back((j & 1) ? Tri{v[j + 1], v[j], v[j + 2]} : Tri{v[j], v[j + 1], v[j + 2]});
+}
+void fanTris(const std::vector<long>& v, std::vector<Tri>& out) {
+    for (size_t j = 1; j + 1 < v.size(); ++j) out.push_back(Tri{v[0], v[j], v[j + 1]});
+}
+std::vector<long> iota(long first, long n) {
+    std::vector<long> v;
+    for (long i = 0; i < n; ++i) v.push_back(first + i);
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------------- DrawArrays
+void testDrawTriangles() {
+    fresh();
+    glDrawArrays(GL_TRIANGLES, 5, 10002);
+    long next = 5, total = 0;
+    bool ordered = true, sized = true;
+    for (int i = 0; i < fk_n; ++i) {
+        const FkEvent& e = fk_log[i];
+        if (e.op != FK_DRAW) continue;
+        sized = sized && e.c <= kMglMaxVertices && e.c % 3 == 0 && e.a == GL_TRIANGLES;
+        ordered = ordered && e.b == next;
+        next += e.c;
+        total += e.c;
+    }
+    CHECK(sized);
+    CHECK(ordered);
+    CHECK2(total == 10002, total, 0);
+    CHECK2(fk_errors == 0, fk_errors, 0);
+    CHECK2(fk_maxDraw <= kMglMaxVertices, fk_maxDraw, 0);   // the bridge holds to 4096, not the backend's 8192
+    // A count MiniGL takes is passed on untouched
+    fk_reset();
+    glDrawArrays(GL_TRIANGLES, 0, 4096);
+    CHECK(fk_n == 1 && fk_log[0].c == 4096 && fk_errors == 0);
+}
+
+void testDrawStrip() {
+    fresh();
+    glDrawArrays(GL_TRIANGLE_STRIP, 3, 9000);
+    std::vector<Tri> got, want;
+    bool sized = true;
+    for (int i = 0; i < fk_n; ++i) {
+        const FkEvent& e = fk_log[i];
+        if (e.op != FK_DRAW) continue;
+        sized = sized && e.c <= kMglMaxVertices && e.a == GL_TRIANGLE_STRIP;
+        stripTris(iota(e.b, e.c), got);
+    }
+    stripTris(iota(3, 9000), want);
+    CHECK(sized);
+    CHECK2(got.size() == want.size(), got.size(), want.size());
+    CHECK(got == want);   // same triangles, same order, same winding
+    CHECK2(fk_errors == 0, fk_errors, 0);
+
+    fk_reset();
+    glDrawArrays(GL_LINE_STRIP, 0, 9000);
+    std::vector<std::array<long, 2>> segs, wantSegs;
+    for (int i = 0; i < fk_n; ++i)
+        if (fk_log[i].op == FK_DRAW) {
+            CHECK(fk_log[i].c <= kMglMaxVertices);
+            for (long k = 0; k + 1 < fk_log[i].c; ++k) segs.push_back({fk_log[i].b + k, fk_log[i].b + k + 1});
+        }
+    for (long k = 0; k + 1 < 9000; ++k) wantSegs.push_back({k, k + 1});
+    CHECK(segs == wantSegs);   // every segment once, in order
+    CHECK2(fk_errors == 0, fk_errors, 0);
+}
+
+void testDrawQuadsAndFan() {
+    fresh();
+    glDrawArrays(GL_QUADS, 0, 9000);
+    long total = 0;
+    bool aligned = true;
+    for (int i = 0; i < fk_n; ++i)
+        if (fk_log[i].op == FK_DRAW) {
+            aligned = aligned && fk_log[i].c % 4 == 0 && fk_log[i].b == total;
+            total += fk_log[i].c;
+        }
+    CHECK(aligned);
+    CHECK2(total == 9000, total, 0);
+
+    fk_reset();
+    glDrawArrays(GL_TRIANGLE_FAN, 10, 9000);
+    std::vector<Tri> got, want;
+    for (const Block& b : blocks()) {
+        CHECK(b.idx.size() <= 4096);
+        fanTris(b.idx, got);
+    }
+    fanTris(iota(10, 9000), want);
+    CHECK(got == want);
+    CHECK2(fk_errors == 0, fk_errors, 0);
+}
+
+// ---------------------------------------------------------------------------------------------- Begin / End
+void sendVertices(long n, bool attributes) {
+    for (long i = 0; i < n; ++i) {
+        if (attributes) {
+            glColor4f((float)i / 16384.0f, 0.5f, 0.25f, 1.0f);
+            glTexCoord2f((float)i, (float)(i + 1));
+        }
+        glVertex3f((float)i, 0.0f, 0.0f);
+    }
+}
+
+void testBeginQuads() {
+    fresh();
+    glBegin(GL_QUADS);
+    sendVertices(5000, false);
+    glEnd();
+    const std::vector<Block> b = blocks();
+    CHECK2(b.size() == 2, b.size(), 0);
+    std::vector<long> all;
+    bool ok = true;
+    for (const Block& k : b) {
+        ok = ok && k.idx.size() <= 4096 && k.idx.size() % 4 == 0 && k.mode == GL_QUADS;
+        all.insert(all.end(), k.idx.begin(), k.idx.end());
+    }
+    CHECK(ok);
+    CHECK(all == iota(0, 5000));
+    CHECK2(fk_errors == 0, fk_errors, 0);
+    CHECK2(fk_maxBlock <= kMglMaxVertices, fk_maxBlock, 0);
+}
+
+void testBeginTriangles() {
+    fresh();
+    glBegin(GL_TRIANGLES);
+    sendVertices(10002, false);
+    glEnd();
+    std::vector<long> all;
+    bool ok = true;
+    for (const Block& k : blocks()) {
+        ok = ok && k.idx.size() <= 4095 && k.idx.size() % 3 == 0;
+        all.insert(all.end(), k.idx.begin(), k.idx.end());
+    }
+    CHECK(ok);
+    CHECK(all == iota(0, 10002));
+    CHECK2(fk_errors == 0, fk_errors, 0);
+}
+
+// Every vertex event carries the colour and texture coordinate current when it was submitted: the ones the game set
+// for that vertex, replays included.
+bool attributesMatch() {
+    for (int i = 0; i < fk_n; ++i) {
+        const FkEvent& e = fk_log[i];
+        if (e.op != FK_VERTEX) continue;
+        if (e.f[4] != e.f[0] || e.f[5] != e.f[0] + 1.0f) return false;
+        if (e.f[3] != e.f[0] / 16384.0f) return false;
+    }
+    return true;
+}
+
+void testBeginStrips() {
+    fresh();
+    glBegin(GL_TRIANGLE_STRIP);
+    sendVertices(9000, true);
+    glEnd();
+    std::vector<Tri> got, want;
+    for (const Block& k : blocks()) {
+        CHECK(k.idx.size() <= 4096);
+        stripTris(k.idx, got);
+    }
+    stripTris(iota(0, 9000), want);
+    CHECK2(got.size() == want.size(), got.size(), want.size());
+    CHECK(got == want);
+    CHECK(attributesMatch());
+    CHECK2(fk_errors == 0, fk_errors, 0);
+    CHECK2(fk_maxBlock <= kMglMaxVertices, fk_maxBlock, 0);
+
+    // the current colour the game set last is what MiniGL holds after the End
+    const float lastR = 8999.0f / 16384.0f;
+    CHECK(fk.color[0] == lastR);
+}
+
+void testBeginFanAndLineStrip() {
+    fresh();
+    glBegin(GL_TRIANGLE_FAN);
+    sendVertices(9000, true);
+    glEnd();
+    std::vector<Tri> got, want;
+    for (const Block& k : blocks()) fanTris(k.idx, got);
+    fanTris(iota(0, 9000), want);
+    CHECK(got == want);
+    CHECK(attributesMatch());
+    CHECK2(fk_errors == 0, fk_errors, 0);
+
+    fk_reset();
+    glBegin(GL_LINE_STRIP);
+    sendVertices(9000, true);
+    glEnd();
+    std::vector<std::array<long, 2>> segs, wantSegs;
+    for (const Block& k : blocks())
+        for (size_t j = 0; j + 1 < k.idx.size(); ++j) segs.push_back({k.idx[j], k.idx[j + 1]});
+    for (long j = 0; j + 1 < 9000; ++j) wantSegs.push_back({j, j + 1});
+    CHECK(segs == wantSegs);
+    CHECK(attributesMatch());
+    CHECK2(fk_errors == 0, fk_errors, 0);
+
+    fk_reset();
+    glBegin(GL_LINES);
+    sendVertices(5000, false);
+    glEnd();
+    CHECK2(fk_errors == 0, fk_errors, 0);
+    // a block that fits is not split
+    fk_reset();
+    glBegin(GL_TRIANGLES);
+    sendVertices(300, false);
+    glEnd();
+    CHECK2(blocks().size() == 1, blocks().size(), 0);
+}
+
+void testVertex2s() {
+    fresh();
+    glBegin(GL_TRIANGLES);
+    glVertex2s(3, 4);
+    glVertex2f(5.0f, 6.0f);
+    glEnd();
+    CHECK(fk_n == 4 && fk_log[1].op == FK_VERTEX && fk_log[1].f[0] == 3 && fk_log[1].f[1] == 4 && fk_log[2].f[1] == 6);
+}
+
+// ---------------------------------------------------------------------------------------------- VBOs
+void testVbo() {
+    fresh();
+    GLuint b[2] = {};
+    glGenBuffers(2, b);
+    CHECK(b[0] && b[1] && b[0] != b[1]);
+    unsigned char src[72], src2[144];
+    for (int i = 0; i < 72; ++i) src[i] = (unsigned char)(i + 1);
+    for (int i = 0; i < 144; ++i) src2[i] = (unsigned char)(200 - i);
+    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    glBufferData(GL_ARRAY_BUFFER, 72, src, GL_STATIC_DRAW);
+    glVertexPointer(3, GL_FLOAT, 36, (void*)0);
+    glNormalPointer(GL_FLOAT, 36, (void*)12);
+    glTexCoordPointer(2, GL_FLOAT, 36, (void*)24);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    CHECK(fk.vptr && std::memcmp(fk.vptr, src, 72) == 0);
+    CHECK(fk.nptr && std::memcmp(fk.nptr, src + 12, 60) == 0);
+    CHECK(fk.tptr && std::memcmp(fk.tptr, src + 24, 48) == 0);
+    CHECK(fk.vptr != src);   // a copy in the emulation's own memory
+
+    // another size: the storage moves and MiniGL's pointers follow at once, before any draw
+    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    glBufferData(GL_ARRAY_BUFFER, 144, src2, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    CHECK(fk.vptr && std::memcmp(fk.vptr, src2, 144) == 0);
+    CHECK(fk.nptr && std::memcmp(fk.nptr, src2 + 12, 132) == 0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    CHECK(fk.vptr && std::memcmp(fk.vptr, src2, 144) == 0);
+
+    // deleted while MiniGL still points into it: the storage stays valid until the array points elsewhere
+    const void* keptV = fk.vptr;
+    const void* keptN = fk.nptr;
+    unsigned char copy[144];
+    std::memcpy(copy, keptV, sizeof copy);
+    glDeleteBuffers(1, &b[0]);
+    GLuint again = 0;
+    glGenBuffers(1, &again);
+    CHECK(again == b[0]);   // names are reused
+    unsigned char other[40];
+    std::memset(other, 0x77, sizeof other);
+    glBindBuffer(GL_ARRAY_BUFFER, again);
+    glBufferData(GL_ARRAY_BUFFER, 40, other, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    CHECK(fk.vptr == keptV && fk.nptr == keptN);          // untouched by the reuse
+    CHECK(std::memcmp(keptV, copy, sizeof copy) == 0);     // and still holding the old contents
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    CHECK(fk.vptr == keptV && fk_errors == 0);
+    glBindBuffer(GL_ARRAY_BUFFER, again);   // an array pointed at the reused name sees the new buffer
+    glVertexPointer(3, GL_FLOAT, 0, (void*)8);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    CHECK(fk.vptr && ((const unsigned char*)fk.vptr)[0] == 0x77);
+    glNormalPointer(GL_FLOAT, 0, copy);   // the old storage is no longer referenced: it is released (no crash)
+    glTexCoordPointer(2, GL_FLOAT, 0, copy);
+
+    // a client array again
+    float client[9] = {};
+    glVertexPointer(3, GL_FLOAT, 0, client);
+    CHECK(fk.vptr == client);
+
+    unsigned char back[10] = {};
+    glBindBuffer(GL_ARRAY_BUFFER, again);
+    glGetBufferSubData(GL_ARRAY_BUFFER, 4, 10, back);
+    CHECK(back[0] == 0x77 && back[9] == 0x77);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDeleteBuffers(2, b);   // b[0] was already freed under the same name; b[1] never filled
+    GlMiniGL_Shutdown();     // everything the bridge owns goes
+    fresh();                 // and the bridge installs again
+    GLuint n1 = 0;
+    glGenBuffers(1, &n1);
+    CHECK(n1 == 1);
+}
+
+// ---------------------------------------------------------------------------------------------- attributes
+void testPushPop() {
+    fresh();
+    GLuint t[2] = {};
+    glGenTextures(2, t);
+    glEnable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_STENCIL_TEST);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glColor4f(0.1f, 0.2f, 0.3f, 0.4f);
+    glBindTexture(GL_TEXTURE_2D, t[0]);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glViewport(10, 20, 300, 200);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_STENCIL_TEST);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glAlphaFunc(GL_ALWAYS, 0.0f);
+    glColor4f(1, 1, 1, 1);
+    glBindTexture(GL_TEXTURE_2D, t[1]);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(GL_TRUE);
+    glViewport(0, 0, 640, 480);
+    glPopAttrib();
+
+    CHECK(glIsEnabled(GL_BLEND) && !glIsEnabled(GL_DEPTH_TEST) && glIsEnabled(GL_TEXTURE_2D));
+    CHECK(glIsEnabled(GL_STENCIL_TEST));
+    CHECK2(fk_badcap == 0, fk_badcap, 0);   // the stencil cap never reached MiniGL
+    CHECK(fk.blendSrc == GL_SRC_ALPHA && fk.blendDst == GL_ONE_MINUS_SRC_ALPHA);
+    CHECK(fk.alphaFunc == GL_GREATER && fk.alphaRef == 0.5f);
+    CHECK(fk.color[0] == 0.1f && fk.color[3] == 0.4f);
+    CHECK2(fk.bound[0] == t[0], fk.bound[0], t[0]);
+    CHECK(fk.texEnv[0] == GL_REPLACE);
+    CHECK(fk.depthFunc == GL_LEQUAL && fk.depthMask == GL_FALSE);
+    CHECK(fk.viewport[0] == 10 && fk.viewport[1] == 20 && fk.viewport[2] == 300 && fk.viewport[3] == 200);
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    CHECK(vp[2] == 300);
+    GLint tb = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb);
+    CHECK(tb == (GLint)t[0]);
+
+    // only the groups named in the mask come back, and pushes nest
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ZERO);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    glColor4f(0.9f, 0.9f, 0.9f, 0.9f);
+    glPopAttrib();   // colour buffer + current: blend func and colour back to ONE/ZERO and 0.1, the enable stays
+    CHECK(fk.blendSrc == GL_ONE && fk.color[0] == 0.1f);
+    CHECK(glIsEnabled(GL_DEPTH_TEST));
+    glPopAttrib();   // enable bit: blend back on, depth test off; blend func untouched
+    CHECK(glIsEnabled(GL_BLEND) && !glIsEnabled(GL_DEPTH_TEST));
+    CHECK(fk.blendSrc == GL_ONE && fk.blendDst == GL_ZERO);
+    glPopAttrib();   // underflow: ignored
+    CHECK2(fk_errors == 0, fk_errors, 0);
+}
+
+void testTextures() {
+    fresh();
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    GLint w = -1, h = -1;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK(w == 0);
+    static unsigned char px[64 * 32 * 4];   // static: vamos's default stack is small
+    std::memset(px, 0, sizeof px);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+    CHECK2(w == 64 && h == 32, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);   // MiniGL: GL_CLAMP only
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);               // MiniGL: refused, so dropped
+    GLint v = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &v);
+    CHECK(v == GL_LINEAR);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &v);
+    CHECK(v == GL_CLAMP_TO_EDGE);
+    CHECK2(fk_errors == 0, fk_errors, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);   // re-specified
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK(w == 8);
+    std::memset(px, 0xAA, sizeof px);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    CHECK(px[0] == 0 && px[8 * 8 * 4 - 1] == 0 && px[8 * 8 * 4] == 0xAA);
+    glDeleteTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    GLuint t2 = 0;
+    glGenTextures(1, &t2);
+    glBindTexture(GL_TEXTURE_2D, t2);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK2(w == 0, w, t2);   // a reused name starts empty
+
+    glActiveTexture(GL_TEXTURE1);
+    GLint a = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &a);
+    CHECK2(a == (GLint)GL_TEXTURE1 && fk.activeUnit == 1, a, fk.activeUnit);
+    glBindTexture(GL_TEXTURE_2D, 77);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &a);
+    CHECK(a == 77);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &a);
+    CHECK2(a == (GLint)t2, a, t2);
+}
+
+// 16-bit texels as the m68k reads them (big-endian halfwords)
+unsigned be16(const unsigned char* p) { return ((unsigned)p[0] << 8) | p[1]; }
+
+// The backend's own unpacking (backend_r200/library/r200_texture.c ConvertPixel), ported: what MiniGL makes of a
+// 16-bit upload. RGBA out.
+void unpack565(unsigned v, int rgba[4]) {
+    rgba[0] = (int)(((v >> 11) & 31) * 255 / 31);
+    rgba[1] = (int)(((v >> 5) & 63) * 255 / 63);
+    rgba[2] = (int)((v & 31) * 255 / 31);
+    rgba[3] = 255;
+}
+void unpack4444(unsigned v, int rgba[4]) {   // R200 hardware is ARGB4444
+    rgba[3] = (int)(((v >> 12) & 15) * 17);
+    rgba[0] = (int)(((v >> 8) & 15) * 17);
+    rgba[1] = (int)(((v >> 4) & 15) * 17);
+    rgba[2] = (int)((v & 15) * 17);
+}
+bool rgbaIs(const int c[4], int r, int g, int b, int a) { return c[0] == r && c[1] == g && c[2] == b && c[3] == a; }
+// the uploaded texel k, as MiniGL reads it
+void uploaded4444(int k, int rgba[4]) { unpack4444(be16(fk_up.pix + 2 * k), rgba); }
+
+void testDxt() {
+    fresh();
+    // DXT1: c0 = red 0xF800, c1 = green 0x07E0, c0 > c1: four colours. Row 0 picks 0,1,2,3; rows 1..3 pick 1.
+    const unsigned char dxt1[8] = {0x00, 0xF8, 0xE0, 0x07, 0xE4, 0x55, 0x55, 0x55};
+    unsigned char out[32];
+    CHECK(GlMiniGL_DecodeDxt(0x83F0, 4, 4, dxt1, 8, out));
+    CHECK2(be16(out + 0) == 0xF800, be16(out + 0), 0);   // colour 0: red
+    CHECK2(be16(out + 2) == 0x07E0, be16(out + 2), 0);   // colour 1: green
+    CHECK2(be16(out + 4) == 0xAAA0, be16(out + 4), 0);   // (2*red + green) / 3 = (170, 85, 0)
+    CHECK2(be16(out + 6) == 0x5540, be16(out + 6), 0);   // (red + 2*green) / 3 = (85, 170, 0)
+    CHECK2(be16(out + 8) == 0x07E0, be16(out + 8), 0);   // row 1: all colour 1
+    CHECK(!GlMiniGL_DecodeDxt(0x83F0, 4, 4, dxt1, 7, out));   // short data
+    CHECK(!GlMiniGL_DecodeDxt(0x1908, 4, 4, dxt1, 8, out));   // not a DXT token
+    int c[4];
+    unpack565(be16(out), c);
+    CHECK(rgbaIs(c, 255, 0, 0, 255));   // MiniGL reads it as opaque red
+
+    // through glCompressedTexImage2D: uploaded as RGB565 halfwords
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F0, 4, 4, 0, 8, dxt1);
+    CHECK2(fk_up.calls == 1 && fk_up.type == kMglUnsignedShort565 && fk_up.format == GL_RGB, fk_up.calls, fk_up.type);
+    CHECK(fk_up.width == 4 && fk_up.height == 4 && be16(fk_up.pix + 4) == 0xAAA0 && fk_up.pixBytes == 32);
+    GLint w = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK(w == 4);
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F0, 4, 4, 0, 4, dxt1);   // too small: nothing uploaded
+    CHECK(fk_up.calls == 1);
+
+    // DXT1 with one-bit alpha (0x83F1), c0 <= c1: three colours and transparent black. black..white, row 0: 3,2,0,1
+    const unsigned char dxt1a[8] = {0x00, 0x00, 0xFF, 0xFF, 0x4B, 0x00, 0x00, 0x00};
+    CHECK(GlMiniGL_DecodeDxt(0x83F1, 4, 4, dxt1a, 8, out));
+    CHECK2(be16(out + 0) == 0x0000, be16(out + 0), 0);   // transparent black
+    CHECK2(be16(out + 2) == 0xF777, be16(out + 2), 0);   // (0 + 255) / 2 = 127 -> 7, opaque: A=F R=7 G=7 B=7
+    CHECK2(be16(out + 4) == 0xF000, be16(out + 4), 0);   // black, opaque
+    CHECK2(be16(out + 6) == 0xFFFF, be16(out + 6), 0);   // white, opaque
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F1, 4, 4, 0, 8, dxt1a);
+    CHECK(fk_up.type == kMglUnsignedShortArgb4444 && fk_up.format == GL_RGBA);
+    uploaded4444(0, c); CHECK(rgbaIs(c, 0, 0, 0, 0));
+    uploaded4444(1, c); CHECK(rgbaIs(c, 119, 119, 119, 255));
+    uploaded4444(3, c); CHECK(rgbaIs(c, 255, 255, 255, 255));
+
+    // DXT3: explicit 4-bit alpha, colour block white (always four-colour mode). Row 0 alpha nibbles 0,1,2,3.
+    unsigned char dxt3[16] = {0x10, 0x32, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+    CHECK(GlMiniGL_DecodeDxt(0x83F2, 4, 4, dxt3, 16, out));
+    for (int x = 0; x < 4; ++x) CHECK2(be16(out + 2 * x) == (((unsigned)x << 12) | 0x0FFF), be16(out + 2 * x), x);
+    CHECK(GlMiniGL_DxtBytes(0x83F2, 4, 4) == 16);
+    CHECK(!GlMiniGL_DecodeDxt(0x83F2, 4, 4, dxt3, 8, out));   // dxtbin.cpp supplies w*h/2 bytes for DXT3: refused
+
+    // DXT5: alpha 255 and 0 (eight-alpha mode), 3-bit index k % 8 for texel k; colour white
+    unsigned char dxt5[16] = {255, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+    unsigned long long bits = 0;
+    for (int k = 0; k < 16; ++k) bits |= (unsigned long long)(k % 8) << (3 * k);
+    for (int i = 0; i < 6; ++i) dxt5[2 + i] = (unsigned char)(bits >> (8 * i));
+    static const unsigned want[8] = {15, 0, 13, 11, 9, 6, 4, 2};   // (255, 0, 218, 182, 145, 109, 72, 36) >> 4
+    CHECK(GlMiniGL_DecodeDxt(0x83F3, 4, 4, dxt5, 16, out));
+    bool ok = true;
+    for (int k = 0; k < 16; ++k) ok = ok && be16(out + 2 * k) == ((want[k % 8] << 12) | 0x0FFF);
+    CHECK(ok);
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F3, 4, 4, 0, 16, dxt5);
+    uploaded4444(0, c); CHECK(rgbaIs(c, 255, 255, 255, 255));
+    uploaded4444(2, c); CHECK(rgbaIs(c, 255, 255, 255, 13 * 17));
+    // six-alpha mode: a0 <= a1, indices 6 and 7 are 0 and 255
+    dxt5[0] = 0; dxt5[1] = 255;
+    CHECK(GlMiniGL_DecodeDxt(0x83F3, 4, 4, dxt5, 16, out));
+    CHECK2((be16(out + 12) >> 12) == 0 && (be16(out + 14) >> 12) == 15, be16(out + 12), be16(out + 14));
+
+    // a size that is no multiple of 4: only the texels inside are written
+    unsigned char odd[2 * 3 * 2 + 4];
+    std::memset(odd, 0x5A, sizeof odd);
+    CHECK(GlMiniGL_DecodeDxt(0x83F0, 2, 3, dxt1, 8, odd));
+    CHECK(odd[12] == 0x5A && odd[15] == 0x5A);   // nothing written past 2*3 halfwords
+    CHECK2(be16(odd + 2) == 0x07E0 && be16(odd + 4) == 0x07E0, be16(odd + 2), be16(odd + 4));
+}
+
+void testUploadFormats() {
+    fresh();
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    int c[4];
+    // 5551: opaque red, opaque green, white, and a transparent texel
+    unsigned short in[4] = {0xF801, 0x07C1, 0xFFFF, 0x07C0};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 1, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, in);
+    CHECK2(fk_up.type == kMglUnsignedShortArgb4444 && fk_up.width == 4, fk_up.type, fk_up.width);
+    uploaded4444(0, c); CHECK(rgbaIs(c, 255, 0, 0, 255));
+    uploaded4444(1, c); CHECK(rgbaIs(c, 0, 255, 0, 255));
+    uploaded4444(2, c); CHECK(rgbaIs(c, 255, 255, 255, 255));
+    uploaded4444(3, c); CHECK(rgbaIs(c, 0, 255, 0, 0));
+    CHECK(in[0] == 0xF801);   // the caller's data is untouched
+    unsigned short conv[2];
+    GlMiniGL_Convert5551ToArgb4444(in, conv, 2);
+    CHECK2(conv[0] == 0xFF00 && conv[1] == 0xF0F0, conv[0], conv[1]);
+
+    // GL's RGBA4444 (R in the top nibble) is rotated into MiniGL's ARGB: opaque red 0xF00F stays opaque red
+    unsigned short rgba[4] = {0xF00F, 0x0F0F, 0x00FF, 0x1234};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 1, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, rgba);
+    CHECK(fk_up.type == kMglUnsignedShortArgb4444);
+    uploaded4444(0, c); CHECK(rgbaIs(c, 255, 0, 0, 255));
+    uploaded4444(1, c); CHECK(rgbaIs(c, 0, 255, 0, 255));
+    uploaded4444(2, c); CHECK(rgbaIs(c, 0, 0, 255, 255));
+    uploaded4444(3, c); CHECK(rgbaIs(c, 1 * 17, 2 * 17, 3 * 17, 4 * 17));
+    CHECK(rgba[0] == 0xF00F);
+
+    // 565 is MiniGL's own layout
+    unsigned short p[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, p);
+    CHECK(fk_up.type == kMglUnsignedShort565 && be16(fk_up.pix) == 0xF800);
+    unpack565(be16(fk_up.pix), c); CHECK(rgbaIs(c, 255, 0, 0, 255));
+    unpack565(be16(fk_up.pix + 2), c); CHECK(rgbaIs(c, 0, 255, 0, 255));
+    // bytes stay bytes
+    unsigned char b[16] = {};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, b);
+    CHECK(fk_up.type == GL_UNSIGNED_BYTE && fk_up.pixBytes == 16);
+
+    // invalid uploads are dropped before anything is converted or published
+    const int calls = fk_up.calls;
+    GLint w = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK(w == 2);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4096, 4096, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, in);   // over 2048
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 4, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, in);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_SHORT_5_5_5_1, in);          // type needs RGBA
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_6_5, in);          // 565 needs RGB
+    CHECK(fk_up.calls == calls);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK(w == 2);
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F1, 4096, 4096, 0, 8, in);   // over 2048, data too short
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F1, 8, 8, 0, 8, in);         // 4 blocks need 32 bytes
+    CHECK(fk_up.calls == calls);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK(w == 2);
+    CHECK2(fk_errors == 0, fk_errors, 0);
+}
+
+void testTextureNames() {
+    fresh();
+    fk.texLimit = 5;   // MiniGL runs out after 5 names
+    GLuint names[8];
+    for (GLuint& n : names) n = 123;
+    glGenTextures(8, names);
+    CHECK2(names[4] == 5 && names[5] == 0 && names[7] == 0, names[4], names[5]);   // slots MiniGL left alone read 0
+    unsigned live = 0, high = 0, fails = 0;
+    GlMiniGL_TextureStats(&live, &high, &fails);
+    CHECK2(live == 5 && high == 5 && fails == 3, live, fails);
+    glDeleteTextures(2, names);
+    CHECK2(GlMiniGL_LiveTextures() == 3, GlMiniGL_LiveTextures(), 0);
+    glBindTexture(GL_TEXTURE_2D, 100);   // binding creates the name in MiniGL
+    GlMiniGL_TextureStats(&live, &high, &fails);
+    CHECK2(live == 4 && high == 5, live, high);
+    glBindTexture(GL_TEXTURE_2D, 100);
+    CHECK(GlMiniGL_LiveTextures() == 4);
+    glDeleteTextures(1, names + 2);
+    glDeleteTextures(1, names + 2);   // twice: counted once
+    CHECK(GlMiniGL_LiveTextures() == 3);
+}
+
+// PushAttrib right after the install saves MiniGL's own values, not blanks
+void testPushAtInstall() {
+    fresh();
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glViewport(1, 2, 3, 4);
+    glScissor(5, 6, 7, 8);
+    glBlendFunc(GL_DST_COLOR, GL_ONE);
+    glAlphaFunc(GL_LESS, 0.7f);
+    glColor4f(0.5f, 0.5f, 0.5f, 0.5f);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_ALWAYS);
+    glCullFace(GL_FRONT);
+    glActiveTexture(GL_TEXTURE1);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glActiveTexture(GL_TEXTURE0);
+    glPopAttrib();
+    CHECK(fk.viewport[0] == 0 && fk.viewport[2] == 640 && fk.viewport[3] == 480);
+    CHECK(fk.scissor[0] == 0 && fk.scissor[2] == 640);
+    CHECK(fk.blendSrc == GL_ONE && fk.blendDst == GL_ZERO);
+    CHECK(fk.alphaFunc == GL_ALWAYS && fk.alphaRef == 0.0f);
+    CHECK(fk.color[0] == 1.0f && fk.color[3] == 1.0f);
+    CHECK(fk.depthMask == GL_TRUE && fk.depthFunc == GL_LESS && fk.cullMode == GL_BACK);
+    CHECK(fk.texEnv[1] == GL_MODULATE && fk.activeUnit == 0);
+    CHECK2(fk_errors == 0 && fk_badcap == 0, fk_errors, fk_badcap);
+}
+
+// Two units: nested pushes that switch units restore the right unit's binding, environment and enable, in MiniGL and
+// in the shadow glGetIntegerv answers from.
+void testPushUnits() {
+    fresh();
+    GLuint t[2] = {};
+    glGenTextures(2, t);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t[0]);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, t[1]);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, 0x2101 /* GL_DECAL */);
+    glPushAttrib(GL_TEXTURE_BIT | GL_ENABLE_BIT);   // active unit 1
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t[1]);
+    glDisable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glPushAttrib(GL_TEXTURE_BIT);   // nested, active unit 0
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glPopAttrib();   // back to unit 0, unit 1 as at the nested push
+    CHECK2(fk.activeUnit == 0, fk.activeUnit, 0);
+    CHECK2(fk.bound[1] == t[1] && fk.bound[0] == t[1], fk.bound[1], fk.bound[0]);
+    CHECK(fk.texEnv[1] == 0x2101 && fk.texEnv[0] == GL_MODULATE);
+    GLint a = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &a);
+    CHECK2(a == (GLint)t[1], a, t[1]);   // the shadow of unit 0
+    glPopAttrib();   // the outer: unit 0 bound t0, enabled, REPLACE; unit 1 enabled; active unit 1
+    CHECK2(fk.activeUnit == 1, fk.activeUnit, 1);
+    CHECK2(fk.bound[0] == t[0] && fk.bound[1] == t[1], fk.bound[0], fk.bound[1]);
+    CHECK(fk.texEnv[0] == GL_REPLACE && fk.texEnv[1] == 0x2101);
+    CHECK(fk.unitCap[0][0] == 1 && fk.unitCap[1][0] == 1);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &a);
+    CHECK(a == (GLint)GL_TEXTURE1);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &a);
+    CHECK2(a == (GLint)t[1], a, t[1]);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &a);
+    CHECK2(a == (GLint)t[0], a, t[0]);
+    CHECK2(fk_errors == 0 && fk_badcap == 0, fk_errors, fk_badcap);
+}
+
+
+// glColorMask(all FALSE) is emulated with blending; the game's blend state is what it set, at every point
+void testColorMask() {
+    fresh();
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    CHECK(fk.colorMaskCalls == 0);
+    CHECK(fk_cap(GL_BLEND) == 1 && fk.blendSrc == GL_ZERO && fk.blendDst == GL_ONE);   // depth written, colour kept
+    CHECK(!glIsEnabled(GL_BLEND));   // the game still sees its own blend state
+    glEnable(GL_BLEND);              // changed while masked: recorded, not applied
+    glBlendFunc(GL_ONE, GL_ONE);
+    CHECK(glIsEnabled(GL_BLEND) && fk.blendSrc == GL_ZERO && fk.blendDst == GL_ONE);
+    glDisable(GL_BLEND);
+    CHECK(!glIsEnabled(GL_BLEND) && fk_cap(GL_BLEND) == 1);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);   // unmask: the game's state returns
+    CHECK(fk.colorMaskCalls == 1 && fk_cap(GL_BLEND) == 0 && fk.blendSrc == GL_ONE && fk.blendDst == GL_ONE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    CHECK(fk_cap(GL_BLEND) == 1 && glIsEnabled(GL_BLEND));
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);   // twice: nothing changes
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);      // a partial mask cannot be honoured: an unmask, dropped
+    CHECK(fk.colorMaskCalls == 2 && fk_cap(GL_BLEND) == 1 && fk.blendSrc == GL_ONE);   // the partial one is not forwarded
+
+    // the attribute stack keeps the game's view and the mask
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);   // unmasked
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    glPopAttrib();
+    CHECK(!glIsEnabled(GL_BLEND) && fk_cap(GL_BLEND) == 0);
+    CHECK(fk.blendSrc == GL_SRC_ALPHA && fk.blendDst == GL_ONE_MINUS_SRC_ALPHA);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_BLEND);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);   // masked, game blend on
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_BLEND);
+    glPopAttrib();                                       // masked again, the game's blend on again
+    CHECK(glIsEnabled(GL_BLEND) && fk_cap(GL_BLEND) == 1 && fk.blendSrc == GL_ZERO && fk.blendDst == GL_ONE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    CHECK(fk_cap(GL_BLEND) == 1 && fk.blendSrc == GL_SRC_ALPHA);
+    CHECK2(fk_errors == 0 && fk_badcap == 0, fk_errors, fk_badcap);
+}
+
+void testUnpackAlignment() {
+    fresh();
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    // compressed: uploaded with alignment 1, then the game's 4 is back
+    const unsigned char dxt1[8] = {0x00, 0xF8, 0xE0, 0x07, 0xE4, 0x55, 0x55, 0x55};
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F0, 4, 4, 0, 8, dxt1);
+    CHECK2(fk_up.align == 1 && fk.unpackAlign == 4, fk_up.align, fk.unpackAlign);
+    // 5551, 3 texels wide, alignment 4: source rows are 8 bytes (two padding bytes), the upload is packed
+    unsigned short in[8] = {0xF801, 0x07C1, 0xFFFF, 0xDEAD, 0x07C0, 0xF801, 0x07C1, 0xBEEF};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 3, 2, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, in);
+    CHECK2(fk_up.align == 1 && fk.unpackAlign == 4, fk_up.align, fk.unpackAlign);
+    int c[4];
+    uploaded4444(2, c); CHECK(rgbaIs(c, 255, 255, 255, 255));
+    uploaded4444(3, c); CHECK(rgbaIs(c, 0, 255, 0, 0));    // row 1 starts at texel 3, the padding skipped
+    uploaded4444(4, c); CHECK(rgbaIs(c, 255, 0, 0, 255));
+    uploaded4444(5, c); CHECK(rgbaIs(c, 0, 255, 0, 255));
+    // alignment 1: rows are packed in the source
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    unsigned short packed[6] = {0xF801, 0x07C1, 0xFFFF, 0x07C0, 0xF801, 0x07C1};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 3, 2, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, packed);
+    uploaded4444(3, c); CHECK(rgbaIs(c, 0, 255, 0, 0));
+    CHECK(fk.unpackAlign == 1);
+    // 565 and bytes pass through with the game's setting untouched
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    unsigned short p[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, p);
+    CHECK(fk_up.align == 2);
+    CHECK2(fk_errors == 0, fk_errors, 0);
+}
+
+void testQueriesAndShutdown() {
+    fresh();
+    glColor4f(0.1f, 0.2f, 0.3f, 0.4f);
+    GLfloat col[4];
+    glGetFloatv(GL_CURRENT_COLOR, col);   // MiniGL's own answer is packed 8-bit; the game gets what it set
+    CHECK(col[0] == 0.1f && col[1] == 0.2f && col[2] == 0.3f && col[3] == 0.4f);
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);       // never through the backend's glGetIntegerv, which refuses it
+    CHECK(vp[2] == 640 && fk_errors == 0);
+    glViewport(3, 4, 50, 60);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    CHECK(vp[0] == 3 && vp[3] == 60 && fk_errors == 0);
+
+    // pushes past the stack depth: the dropped ones' pops are swallowed
+    glEnable(GL_BLEND);
+    for (int i = 0; i < 16; ++i) glPushAttrib(GL_ENABLE_BIT);   // all with blend on
+    glDisable(GL_BLEND);
+    glPushAttrib(GL_ENABLE_BIT);   // 17th: dropped
+    glPopAttrib();                 // its pop: nothing restored
+    CHECK(!glIsEnabled(GL_BLEND));
+    glPopAttrib();                 // the 16th
+    CHECK(glIsEnabled(GL_BLEND));
+    for (int i = 0; i < 15; ++i) glPopAttrib();
+
+    // a name deleted while it was bound at a push is not recreated by the pop
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPushAttrib(GL_TEXTURE_BIT);
+    glDeleteTextures(1, &t);
+    const unsigned live = GlMiniGL_LiveTextures();
+    glPopAttrib();
+    GLint b = -1;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &b);
+    CHECK2(b == 0 && GlMiniGL_LiveTextures() == live, b, GlMiniGL_LiveTextures());
+
+    // after the shutdown the GL pointers are harmless stubs, not calls into the closed library
+    const int n = fk_n;
+    GlMiniGL_Shutdown();
+    glBegin(GL_TRIANGLES);
+    glVertex3f(1, 2, 3);
+    glEnd();
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    CHECK2(fk_n == n && fk.clearCalls == 0, fk_n, n);
+}
+
+void testMisc() {
+    fresh();
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    CHECK(fk.clearCalls == 1 && fk.lastClearMask == (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+    glClear(GL_STENCIL_BUFFER_BIT);
+    CHECK(fk.clearCalls == 1);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    CHECK(fk.colorMaskCalls == 0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    CHECK(fk.colorMaskCalls == 1);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_FALSE);
+    CHECK(fk.lightModel[0] == (float)GL_LIGHT_MODEL_TWO_SIDE && fk.lightModel[1] == 0.0f);
+    glStencilFunc(GL_ALWAYS, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glStencilMask(0xFF);
+    glClearStencil(0);
+    glEnable(GL_STENCIL_TEST);
+    CHECK(fk_badcap == 0 && fk_errors == 0);
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);   // never set: MiniGL's own
+    CHECK(vp[2] == 640 && vp[3] == 480);
+    glMatrixMode(GL_PROJECTION);
+    GLint mm = 0;
+    glGetIntegerv(GL_MATRIX_MODE, &mm);
+    CHECK(mm == GL_PROJECTION);
+    GLint prog = 5, fbo = 5;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
+    CHECK(prog == 0 && fbo == 0);
+    // shaders fail, framebuffers are never complete: the post effects stay off
+    GLuint sh = glCreateShader(GL_FRAGMENT_SHADER);
+    GLint status = 1;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &status);
+    CHECK(sh != 0 && status == GL_FALSE);
+    glGetProgramiv(glCreateProgram(), GL_LINK_STATUS, &status);
+    CHECK(status == GL_FALSE);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE);
+}
+}  // namespace
+
+int main() {
+    testDrawTriangles();
+    testDrawStrip();
+    testDrawQuadsAndFan();
+    testBeginQuads();
+    testBeginTriangles();
+    testBeginStrips();
+    testBeginFanAndLineStrip();
+    testVertex2s();
+    testVbo();
+    testPushPop();
+    testPushAtInstall();
+    testPushUnits();
+    testTextureNames();
+    testTextures();
+    testDxt();
+    testUploadFormats();
+    testColorMask();
+    testUnpackAlignment();
+    testQueriesAndShutdown();
+    testMisc();
+    std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}
