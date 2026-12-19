@@ -1113,6 +1113,61 @@ void testCulling() {
     GlMiniGL_SetCulling(false);
 }
 
+// The texture size cap: a level 0 above it is halved (2x2 box) before MiniGL sees it, the game still reads its own
+// size, mip levels and sub-images follow, and the memory count uses the size MiniGL holds.
+void testTextureCap() {
+    fresh();
+    GlMiniGL_SetTextureCap(2);
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    const unsigned short px[16] = {0xF800, 0xF800, 0x001F, 0x001F,
+                                   0xF800, 0x0000, 0x001F, 0x001F,
+                                   0x07E0, 0x07E0, 0xFFFF, 0xFFFF,
+                                   0x07E0, 0x07E0, 0xFFFF, 0x0000};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 4, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px);
+    CHECK2(fk_up.width == 2 && fk_up.height == 2 && fk_up.level == 0, fk_up.width, fk_up.level);
+    CHECK2(fk_up.align == 1, fk_up.align, 0);   // the halved rows are tightly packed
+    unsigned short out[4];
+    std::memcpy(out, fk_up.pix, sizeof out);
+    // red: (31+31+31+0+2)/4 = 23; the second row: green 63, and (23, 47, 23) where one texel is black
+    CHECK2(out[0] == 0xB800 && out[1] == 0x001F, out[0], out[1]);
+    CHECK2(out[2] == 0x07E0 && out[3] == 0xBDF7, out[2], out[3]);
+    CHECK2(fk.unpackAlign == 4, fk.unpackAlign, 0);   // the game's alignment is back
+    GLint w = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    CHECK2(w == 4, w, 0);   // the game keeps its own size
+    // MiniGL holds 2x2 + 1x1 at 32 bits, rows padded to 32 bytes
+    CHECK2(GlMiniGL_TextureBytes(nullptr, nullptr) == 96, GlMiniGL_TextureBytes(nullptr, nullptr), 96);
+    // the game's level 1 (2x2) is MiniGL's level 0 as it is; level 2 its level 1
+    const unsigned short l1[4] = {1, 2, 3, 4};
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, l1);
+    CHECK2(fk_up.level == 0 && fk_up.width == 2 && ((const unsigned short*)fk_up.pix)[3] == 4, fk_up.level, fk_up.width);
+    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, l1);
+    CHECK2(fk_up.level == 1 && fk_up.width == 1, fk_up.level, fk_up.width);
+    // a sub-image of level 0 at (2, 0), 2x2: MiniGL's (1, 0), 1x1, averaged
+    const unsigned short sub[4] = {0x001F, 0x001F, 0x001F, 0x0000};
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 2, 0, 2, 2, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, sub);
+    unsigned short s0;
+    std::memcpy(&s0, fk_up.subPix, 2);
+    CHECK2(fk_up.subX == 1 && fk_up.subY == 0 && fk_up.subW == 1 && fk_up.subH == 1, fk_up.subX, fk_up.subW);
+    CHECK2(s0 == 0x0017 && fk_up.subLevel == 0, s0, fk_up.subLevel);   // blue (31*3+0+2)/4 = 23
+    // 8-bit components: each byte averaged; a 4444 upload: each nibble
+    const unsigned char rgba[16] = {0, 10, 20, 255, 4, 10, 20, 255, 8, 10, 20, 0, 12, 10, 21, 0};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    CHECK2(fk_up.width == 2, fk_up.width, 0);   // 2 is within the cap
+    GlMiniGL_SetTextureCap(1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    CHECK2(fk_up.width == 1 && fk_up.pix[0] == 6 && fk_up.pix[1] == 10, fk_up.width, fk_up.pix[0]);
+    CHECK2(fk_up.pix[2] == 20 && fk_up.pix[3] == 128, fk_up.pix[2], fk_up.pix[3]);   // (20*3+21+2)/4, (510+2)/4
+    // off: the upload goes as it is
+    GlMiniGL_SetTextureCap(0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 4, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px);
+    CHECK2(fk_up.width == 4 && fk_up.align == 4, fk_up.width, fk_up.align);
+    glDeleteTextures(1, &tex);
+    GlMiniGL_SetTextureCap(1024);
+}
+
 int main() {
     testDrawTriangles();
     testDrawStrip();
@@ -1136,6 +1191,7 @@ int main() {
     testMisc();
     testCpuLighting();
     testCulling();
+    testTextureCap();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

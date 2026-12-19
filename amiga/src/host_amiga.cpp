@@ -36,6 +36,7 @@
 #include <libraries/minigl_dispatch.h>
 #undef atexit
 #include "amiga_keys.h"
+#include "amiga_malloc.h"
 #include "host_input.h"
 #include <SDL.h>
 
@@ -44,6 +45,9 @@ void GlMiniGL_SetCpuLighting(bool on);   // gl_minigl_emul.cpp: GL lighting comp
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);   // gl_minigl_emul.cpp
 void GlMiniGL_Shutdown();  // gl_minigl_emul.cpp: frees the bridge buffers; before mglDeleteContext
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);  // gl_minigl_emul.cpp
+unsigned long GlMiniGL_TextureBytes(unsigned* largestW, unsigned* largestH);  // gl_minigl_emul.cpp
+unsigned GlMiniGL_LiveTextures();  // gl_minigl_emul.cpp
+void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts);  // gl_minigl_emul.cpp
 void AudioAhi_CloseAll();  // audio_ahi.cpp: closes the AHI device if the game left it open (it never calls Audio_Shutdown)
 
 struct IntuitionBase* IntuitionBase = nullptr;
@@ -331,6 +335,10 @@ void Host_Shutdown() {
         unsigned long drawn = 0, culled = 0;
         GlMiniGL_CullStats(&drawn, &culled);
         std::fprintf(stderr, "culling: %lu buffer draws drawn, %lu outside the view dropped\n", drawn, culled);
+        AmigaMallocStats heap;
+        AmigaMalloc_TakeStats(&heap);
+        std::fprintf(stderr, "heap: %lu KB from the system, %lu KB free kept, %lu refused (largest %lu bytes)\n",
+                     heap.systemBytes / 1024, heap.retainedBytes / 1024, heap.systemRefused, heap.largestRefused);
         GlMiniGL_Shutdown();
         mglDeleteContext();
         g_context = false;
@@ -372,4 +380,26 @@ unsigned OS_ScreenGetWidth() { return (unsigned)g_hostWidth; }
 unsigned OS_ScreenGetHeight() { return (unsigned)g_hostHeight; }
 void OS_ScreenSwapBuffers() {
     if (g_context) mglSwitchDisplay();
+    // every 10 s, the heap and the free fast memory, so a run that runs out of memory shows where it went
+    static double nextReport = 10.0, lastReport = 0.0;
+    static unsigned long frames = 0;
+    ++frames;
+    const double now = OS_TimeAccurate();
+    if (now >= nextReport) {
+        unsigned long calls = 0, verts = 0;
+        GlMiniGL_DrawStats(&calls, &verts);
+        std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays, %lu vertices\n",
+                     now, frames, now - lastReport, frames / (now - lastReport), calls / frames, verts / frames);
+        frames = 0;
+        lastReport = now;
+        nextReport = now + 10.0;
+        AmigaMallocStats heap;
+        AmigaMalloc_TakeStats(&heap);
+        unsigned tw = 0, th = 0;
+        const unsigned long tex = GlMiniGL_TextureBytes(&tw, &th);
+        std::fprintf(stderr, "[%.0f s] heap %lu KB from the system (%lu KB free kept), MiniGL textures %lu KB in %u "
+                     "(largest %ux%u), fast free %lu KB, largest %lu KB\n",
+                     now, heap.systemBytes / 1024, heap.retainedBytes / 1024, tex / 1024, GlMiniGL_LiveTextures(), tw, th,
+                     (unsigned long)AvailMem(MEMF_FAST) / 1024, (unsigned long)AvailMem(MEMF_FAST | MEMF_LARGEST) / 1024);
+    }
 }

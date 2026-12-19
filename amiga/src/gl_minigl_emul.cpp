@@ -53,13 +53,14 @@ constexpr int kMaxTex = 4096;      // names tracked (MiniGL's MAX_TEXTURES is 20
 constexpr int kMaxAttribDepth = 16;
 constexpr GLenum kGlTexture0 = 0x84C0;
 
-struct TexInfo { uint16_t w, h, minF, magF, wrapS, wrapT; };
+struct TexInfo { uint16_t w, h, minF, magF, wrapS, wrapT; uint8_t shift; };   // w, h: the game's level 0 size
+
 TexInfo g_tex[kMaxTex];
 int g_units = 1;   // texture units in use so far (a game that never selects unit 1 pays nothing for it)
 
 TexInfo* texOf(GLuint name) { return name > 0 && name < (GLuint)kMaxTex ? &g_tex[name] : nullptr; }
 void texReset(GLuint name) {
-    if (TexInfo* t = texOf(name)) *t = TexInfo{0, 0, GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT};
+    if (TexInfo* t = texOf(name)) *t = TexInfo{0, 0, GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 0};
 }
 
 // What the attribute groups save. Fields flagged "known" were set by the game (or read once); a field never seen is
@@ -713,8 +714,12 @@ void drawFanChunks(GLint first, GLsizei count) {
 
 void drawArraysSplit(GLenum mode, GLint first, GLsizei count);
 
+unsigned long g_drawCalls = 0, g_drawVerts = 0;   // glDrawArrays that reach MiniGL (GlMiniGL_DrawStats)
+
 void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
     if (cullDraw(mode, first, count)) return;
+    ++g_drawCalls;
+    g_drawVerts += count > 0 ? (unsigned long)count : 0;
     const bool lit = litArrays(first, count);
     drawArraysSplit(mode, first, count);
     if (lit) litArraysDone();
@@ -948,21 +953,124 @@ void noteSize(GLint level, GLsizei w, GLsizei h) {
     }
 }
 
+// Texture size cap. MiniGL keeps every texture twice, a 32-bit copy with a full mip chain in fast RAM and a P96
+// bitmap that spills into fast RAM when the card's window is full: a 2048x2048 texture costs 22 MB in each. On the
+// A4000 the game's 31 textures took 109 MB per copy and fast RAM ran out (features/texture-cap/plan.md). A texture
+// whose level 0 is larger than the cap is halved (2x2 box) until it fits; the game keeps seeing its own size and
+// its UVs are normalised, so only the resolution changes. CTW_TEXMAX sets the cap (0: off).
+int g_texMax = 1024;
+
+int shiftFor(GLsizei w, GLsizei h) {
+    int s = 0;
+    if (g_texMax <= 0) return 0;
+    while (((w >> s) > g_texMax || (h >> s) > g_texMax) && (w >> s) > 1 && (h >> s) > 1) ++s;
+    return s;
+}
+
+// Bytes per pixel of an upload after prepareUpload, and whether it is a packed 16-bit pixel (0: not supported).
+int pixelBytes(GLenum format, GLenum type, bool* p565, bool* p4444) {
+    *p565 = type == kMglUnsignedShort565;
+    *p4444 = type == kMglUnsignedShortArgb4444;
+    if (*p565 || *p4444) return 2;
+    if (type != GL_UNSIGNED_BYTE) return 0;
+    switch (format) {
+        case GL_RGBA: return 4;
+        case GL_RGB: return 3;
+        case GL_LUMINANCE_ALPHA: return 2;
+        case GL_LUMINANCE: case GL_ALPHA: return 1;
+        default: return 0;
+    }
+}
+
+unsigned avg4(unsigned a, unsigned b, unsigned c, unsigned d, unsigned shift, unsigned mask) {
+    return ((((a >> shift) & mask) + ((b >> shift) & mask) + ((c >> shift) & mask) + ((d >> shift) & mask) + 2) / 4)
+           << shift;
+}
+
+// Halves w x h pixels (rows `stride` bytes apart) into dst, tightly packed: (w/2) x (h/2), at least 1 x 1.
+void halve(const unsigned char* src, size_t stride, int w, int h, int bpp, bool p565, bool p4444, unsigned char* dst) {
+    const int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+    for (int y = 0; y < nh; ++y) {
+        const unsigned char* r0 = src + (size_t)(y * 2) * stride;
+        const unsigned char* r1 = h > 1 ? r0 + stride : r0;
+        for (int x = 0; x < nw; ++x) {
+            const int x0 = x * 2, x1 = w > 1 ? x0 + 1 : x0;
+            unsigned char* o = dst + ((size_t)y * nw + x) * bpp;
+            if (p565 || p4444) {
+                const unsigned a = ((const unsigned short*)r0)[x0], b = ((const unsigned short*)r0)[x1];
+                const unsigned c = ((const unsigned short*)r1)[x0], d = ((const unsigned short*)r1)[x1];
+                unsigned v;
+                if (p565) v = avg4(a, b, c, d, 11, 31) | avg4(a, b, c, d, 5, 63) | avg4(a, b, c, d, 0, 31);
+                else v = avg4(a, b, c, d, 12, 15) | avg4(a, b, c, d, 8, 15) | avg4(a, b, c, d, 4, 15) | avg4(a, b, c, d, 0, 15);
+                *(unsigned short*)o = (unsigned short)v;
+            } else {
+                for (int k = 0; k < bpp; ++k)
+                    o[k] = (unsigned char)((r0[x0 * bpp + k] + r0[x1 * bpp + k] + r1[x0 * bpp + k] + r1[x1 * bpp + k] + 2) / 4);
+            }
+        }
+    }
+}
+
+std::vector<unsigned char> g_down[2];   // halving passes; grow at load only
+
+// `shift` halvings of the upload; returns the pixels to send (tightly packed when it halved: *tight is set) and
+// updates w and h. Null pixels stay null (an allocation-only upload); an unsupported format is sent as it is.
+const void* shrink(const void* px, GLsizei* w, GLsizei* h, int shift, GLenum format, GLenum type, bool* tight) {
+    bool p565, p4444;
+    const int bpp = pixelBytes(format, type, &p565, &p4444);
+    if (!shift || !bpp) return px;
+    const size_t align = *tight ? 1 : (g_unpackAlign >= 1 && g_unpackAlign <= 8 ? (size_t)g_unpackAlign : 4);
+    size_t stride = ((size_t)*w * bpp + align - 1) / align * align;
+    const unsigned char* src = (const unsigned char*)px;
+    for (int i = 0; i < shift; ++i) {
+        const int nw = *w > 1 ? *w / 2 : 1, nh = *h > 1 ? *h / 2 : 1;
+        if (src) {
+            std::vector<unsigned char>& out = g_down[i & 1];
+            if (out.size() < (size_t)nw * nh * bpp) out.resize((size_t)nw * nh * bpp);
+            halve(src, stride, *w, *h, bpp, p565, p4444, out.data());
+            src = out.data();
+        }
+        *w = nw;
+        *h = nh;
+        stride = (size_t)nw * bpp;
+    }
+    *tight = true;
+    return src;
+}
+
+// Sends one level to MiniGL with the bound texture's cap applied. Level 0 decides the halving and is halved; the
+// game's level L >= shift already has the size of MiniGL's level L - shift; levels in between are dropped (level 0's
+// halving and MiniGL's own mips cover them).
+void uploadLevel(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum format, GLenum type,
+                 const void* pixels, bool tight) {
+    TexInfo* t = texOf(g.bound[g.unit]);
+    if (t && level == 0) t->shift = (uint8_t)shiftFor(w, h);
+    const int shift = t ? t->shift : 0;
+    if (level > 0 && level < shift) return;
+    const void* px = level == 0 ? shrink(pixels, &w, &h, shift, format, type, &tight) : pixels;
+    if (tight) r.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    r.TexImage2D(target, level == 0 ? 0 : level - shift, ifmt, w, h, border, format, type, px);
+    if (tight) r.PixelStorei(GL_UNPACK_ALIGNMENT, g_unpackAlign);
+}
+
 void GLAD_API_PTR w_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border,
                                GLenum format, GLenum type, const void* pixels) {
     bool repacked;
     if (!prepareUpload(w, h, format, &type, &pixels, &repacked)) return;
-    if (repacked) r.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    r.TexImage2D(target, level, ifmt, w, h, border, format, type, pixels);
-    if (repacked) r.PixelStorei(GL_UNPACK_ALIGNMENT, g_unpackAlign);
-    if (validSize(w, h) && border == 0) noteSize(level, w, h);   // only what MiniGL accepted
+    uploadLevel(target, level, ifmt, w, h, border, format, type, pixels, repacked);
+    if (validSize(w, h) && border == 0) noteSize(level, w, h);   // only what MiniGL accepted; the game's size
 }
 void GLAD_API_PTR w_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
                                   GLenum type, const void* pixels) {
     bool repacked;
     if (!prepareUpload(w, h, format, &type, &pixels, &repacked)) return;
+    const TexInfo* t = texOf(g.bound[g.unit]);
+    const int shift = t ? t->shift : 0;
+    if (level > 0 && level < shift) return;   // as uploadLevel: only level 0 is halved
+    const void* px = level == 0 ? shrink(pixels, &w, &h, shift, format, type, &repacked) : pixels;
+    if (level == 0) x >>= shift, y >>= shift;
     if (repacked) r.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    r.TexSubImage2D(target, level, x, y, w, h, format, type, pixels);
+    r.TexSubImage2D(target, level == 0 ? 0 : level - shift, x, y, w, h, format, type, px);
     if (repacked) r.PixelStorei(GL_UNPACK_ALIGNMENT, g_unpackAlign);
 }
 void GLAD_API_PTR w_CompressedTexImage2D(GLenum target, GLint level, GLenum format, GLsizei w, GLsizei h, GLint border,
@@ -974,10 +1082,9 @@ void GLAD_API_PTR w_CompressedTexImage2D(GLenum target, GLint level, GLenum form
     ensureScratch((size_t)w * (size_t)h * 2);
     if (!GlMiniGL_DecodeDxt(format, w, h, (const unsigned char*)data, size, g_scratch.data())) return;
     const bool rgb = format == 0x83F0;
-    r.PixelStorei(GL_UNPACK_ALIGNMENT, 1);   // the decoded halfword rows are tightly packed; the game's setting returns
-    r.TexImage2D(target, level, rgb ? GL_RGB : GL_RGBA, w, h, border, rgb ? GL_RGB : GL_RGBA,
-                 rgb ? kMglUnsignedShort565 : kMglUnsignedShortArgb4444, g_scratch.data());
-    r.PixelStorei(GL_UNPACK_ALIGNMENT, g_unpackAlign);
+    // the decoded halfword rows are tightly packed; the game's alignment returns after
+    uploadLevel(target, level, rgb ? GL_RGB : GL_RGBA, w, h, border, rgb ? GL_RGB : GL_RGBA,
+                rgb ? kMglUnsignedShort565 : kMglUnsignedShortArgb4444, g_scratch.data(), true);
     noteSize(level, w, h);
 }
 
@@ -1336,6 +1443,12 @@ void GlMiniGL_Shutdown() {
 
 void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
 void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
+void GlMiniGL_SetTextureCap(int texels) { g_texMax = texels; }
+void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts) {
+    *calls = g_drawCalls;
+    *verts = g_drawVerts;
+    g_drawCalls = g_drawVerts = 0;
+}
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled) { *drawn = g_cull.drawn; *culled = g_cull.culled; }
 bool GlMiniGL_CpuLighting() { return g_lit.cpu; }
 
@@ -1344,6 +1457,33 @@ void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFai
     if (live) *live = g_liveCount;
     if (highWater) *highWater = g_liveHigh;
     if (genFailures) *genFailures = g_genFailures;
+}
+
+// What MiniGL holds in fast RAM for the live textures: it keeps a 32-bit copy of each with its full mip chain
+// (r200_texture.c TextureStorageBytes / FullMipLevelCount), whatever format the game uploaded.
+unsigned long GlMiniGL_TextureBytes(unsigned* largestW, unsigned* largestH) {
+    unsigned long total = 0, largest = 0;
+    for (GLuint n = 1; n < (GLuint)kMaxTex; ++n) {
+        if (!g_live[n] || !g_tex[n].w || !g_tex[n].h) continue;
+        unsigned long w = g_tex[n].w >> g_tex[n].shift, h = g_tex[n].h >> g_tex[n].shift, bytes = 0;
+        if (!w) w = 1;
+        if (!h) h = 1;
+        const unsigned long w0 = w, h0 = h;   // what MiniGL holds
+        const unsigned long align = !(w & (w - 1)) && !(h & (h - 1)) ? 31 : 63;
+        for (;;) {
+            bytes += ((w * 4 + align) & ~align) * h;
+            if (w == 1 && h == 1) break;
+            if (w > 1) w >>= 1;
+            if (h > 1) h >>= 1;
+        }
+        total += bytes;
+        if (bytes > largest) {
+            largest = bytes;
+            if (largestW) *largestW = (unsigned)w0;
+            if (largestH) *largestH = (unsigned)h0;
+        }
+    }
+    return total;
 }
 
 void GlMiniGL_Install() {
@@ -1378,6 +1518,8 @@ void GlMiniGL_Install() {
     g_cull = Culling{};
     g_cull.boxes.reserve(4096);
     if (const char* e = getenv("CTW_CULL")) g_cull.on = std::strcmp(e, "0") != 0;
+    g_texMax = 1024;
+    if (const char* e = getenv("CTW_TEXMAX")) g_texMax = std::atoi(e);
 
     glad_glBegin = w_Begin;
     glad_glEnd = w_End;

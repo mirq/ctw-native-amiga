@@ -64,6 +64,8 @@ typedef struct {
     int align;                /* GL_UNPACK_ALIGNMENT while the data was read */
     int pixBytes;             /* bytes copied: the size the format and type imply, at most sizeof pix */
     unsigned char pix[512];
+    int subCalls, subLevel, subX, subY, subW, subH;   /* the last glTexSubImage2D */
+    unsigned char subPix[16];
 } FkUpload;
 extern FkUpload fk_up;
 

@@ -24,12 +24,18 @@ bool GlMiniGL_CpuLighting();
 // Frustum culling of VBO draws (features/bridge-culling): on after GlMiniGL_Install unless CTW_CULL=0. Counts of
 // tested draws that were drawn / dropped since the install.
 void GlMiniGL_SetCulling(bool on);
+// The texture size cap (CTW_TEXMAX, default 1024; 0 = off): larger level-0 uploads are halved until they fit.
+void GlMiniGL_SetTextureCap(int texels);
+// glDrawArrays calls that reached MiniGL (after culling) and their vertices, since the last call.
+void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts);
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);
 
 // Texture names handed out by MiniGL (its limit is 2047 live names): live now, the highest count seen, and how many
 // names glGenTextures could not supply (the game then holds name 0).
 unsigned GlMiniGL_LiveTextures();
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);
+// Bytes MiniGL keeps in fast RAM for the live textures (32-bit, full mip chain each), and the largest one's size.
+unsigned long GlMiniGL_TextureBytes(unsigned* largestW, unsigned* largestH);
 
 // Generated: points glad's pointers at the thunks for the functions MiniGL has, and fills g_mglx.
 void GlMiniGL_InstallThunks();

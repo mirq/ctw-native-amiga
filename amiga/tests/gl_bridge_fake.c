@@ -193,7 +193,12 @@ static void f_TexImage2D(GLcontext c, GLenum target, GLint level, GLint ifmt, GL
     }
 }
 static void f_TexSubImage2D(GLcontext c, GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const GLvoid *p)
-{ (void)c; (void)t; (void)l; (void)x; (void)y; (void)w; (void)h; (void)f; (void)ty; (void)p; }
+{
+    (void)c; (void)t; (void)f; (void)ty;
+    fk_up.subCalls++;
+    fk_up.subLevel = l; fk_up.subX = x; fk_up.subY = y; fk_up.subW = w; fk_up.subH = h;
+    if (p) memcpy(fk_up.subPix, p, 2);   /* the tests send at least one 16-bit pixel */
+}
 static void f_TexParameteri(GLcontext c, GLenum t, GLenum p, GLint v)
 {
     (void)c; (void)t;
