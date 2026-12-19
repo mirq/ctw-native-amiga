@@ -5,6 +5,7 @@
 #include "game.h"
 #include "os/datafile.h"
 #include "os/os.h"
+#include "fixedmath.h"
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -301,7 +302,7 @@ int32_t SaveGame::percentageComplete(const StatsData& stats) const {
     score += stats.lionsCollected;
     // Preserve the original shifted signed high multiply and both subsequent truncations.
     const int64_t shifted = (int64_t)((uint64_t)score << 44);
-    const int64_t high = (int64_t)(((__int128)shifted*0x0165E032538713BFLL) >> 64);
+    const int64_t high = MulHigh64(shifted, 0x0165E032538713BFLL);
     uint64_t scaled = (uint64_t)(high >> 15) + ((uint64_t)high >> 63);
     scaled >>= 20;
     return (int32_t)((scaled*0x64000u) >> 12);

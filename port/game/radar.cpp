@@ -168,8 +168,7 @@ bool RadarProjection::topScreenPosition(bool sniper, int16_t fov, const int32_t 
         y = (int32_t)((uint32_t)((uint64_t)((int64_t)io[1] * 0x118000) >> 12) + 0x180000u);
     } else {   // the scope's: 256 x 192, scaled by the fov
         const int32_t w = (int32_t)((uint32_t)(int32_t)fov << 12) - 0xE39000;
-        const int64_t hi = (int64_t)(((__int128)((int64_t)((uint64_t)(uint32_t)w << 32)) *
-                                      (__int128)0x4804804804804805LL) >> 64);
+        const int64_t hi = MulHigh64((int64_t)((uint64_t)(uint32_t)w << 32), 0x4804804804804805LL);
         const int64_t q = (hi >> 21) + (int64_t)((uint64_t)hi >> 63);
         const int32_t low = (int32_t)(uint32_t)((uint64_t)q >> 20);
         const int32_t s = (int32_t)(0x1000u - (uint32_t)low);

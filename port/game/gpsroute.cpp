@@ -6,6 +6,7 @@
 #include "os/datafile.h"
 #include "radar.h"
 #include "weaponhud.h"
+#include "fixedmath.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -918,8 +919,7 @@ void GpsRoute::drawWorldMarkersBetweenPoints(int32_t spacing, const int32_t a[3]
     }
     if (route == 0 || route == 3) {   // the route's first segment: what is over 15s is left at its start
         const int64_t x = (int64_t)((uint64_t)len << 32);
-        const int64_t q = (int64_t)((uint64_t)(int64_t)(((__int128)x * (int64_t)0x8888888888888889) >> 64) +
-                                    (uint64_t)x);
+        const int64_t q = (int64_t)((uint64_t)MulHigh64(x, (int64_t)0x8888888888888889) + (uint64_t)x);
         const int64_t q2 = (q >> 15) + (int64_t)((uint64_t)q >> 63);
         const int32_t steps = (int32_t)(uint32_t)((uint64_t)q2 >> 20);   // len / 15 (Q12)
         if (steps < 0x1000) return;

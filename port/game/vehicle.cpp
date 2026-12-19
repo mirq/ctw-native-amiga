@@ -66,8 +66,7 @@ bool LoadVehiclePalettes(std::vector<uint8_t>& out) {   // cVehicleInfoManager::
 // speed (units/s, 20.12) -> the engine code's km/h-like value (x 3.6, / 51.4)
 static int32_t speedUnits(int32_t speed) {
     int64_t t = ((int64_t)speed * 0x399900000LL) & (int64_t)0xFFFFFFFF00000000ULL;
-    __int128 m = (__int128)t * 0x4F8EE0D84C734C1LL;
-    int64_t u = (int64_t)(m >> 64);
+    int64_t u = MulHigh64(t, 0x4F8EE0D84C734C1LL);
     return (int32_t)(((u >> 7) - (u >> 63)) >> 20);
 }
 
@@ -176,8 +175,7 @@ void Vehicle::init(const VehicleInfo& info, int id, const int32_t p[3], int16_t 
         int32_t w = (int32_t)(((int64_t)b * 0x324400000LL) >> 32);
         int64_t c = ((int64_t)wheelRadius_ * w * 0x100000) >> 32;
         int64_t d = (c * 0x399900000LL) & (int64_t)0xFFFFFFFF00000000ULL;
-        __int128 m = (__int128)d * 0x4F8EE0D84C734C1LL;
-        int64_t u = (int64_t)(m >> 64);
+        int64_t u = MulHigh64(d, 0x4F8EE0D84C734C1LL);
         int64_t e = (((u >> 7) - (u >> 63)) & 0xFFFFFFFF00000LL) << 12;
         finalDrive_ = (int32_t)((e / topSpeed_) >> 20);
     }

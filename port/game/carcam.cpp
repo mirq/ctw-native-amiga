@@ -6,6 +6,7 @@
 #include "world/collision.h"
 #include "world/worldrenderer.h"
 #include "camerafollow.h"
+#include "fixedmath.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -61,8 +62,8 @@ void FollowCarCam::update(const Vehicle& car, Collision* col) {
         int32_t perFrame = (int32_t)(((int64_t)speed * 0x8800000) >> 32);
         int32_t sq = (int32_t)(((((int64_t)perFrame * perFrame * 0x100000) >> 32) * 0x7800) >> 12);
         int32_t u = std::clamp(speed - 0x14000, 0, 0x46000);
-        __int128 m = (__int128)((int64_t)(uint32_t)u << 32) * 0xEA0EA0EA0EA1LL;
-        int32_t lift = (int32_t)((((int64_t)(m >> 64) >> 22) * (car.pos[2] - 0x2000)) >> 12);
+        const int64_t m = MulHigh64((int64_t)(uint32_t)u << 32, 0xEA0EA0EA0EA1LL);
+        int32_t lift = (int32_t)(((m >> 22) * (car.pos[2] - 0x2000)) >> 12);
         lift = std::clamp(lift, 0, 0x2000);
         height = sq - lift * 12;
         back = (int32_t)(((int64_t)lift * -0x6000 + (int64_t)-0x1000 * (sq >> 1) + 0xA000000) >> 12);
