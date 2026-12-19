@@ -93,3 +93,12 @@ Ranked by severity. Evidence in results.md.
 - The 2-request AHI ring was checked by the reviewer (feed / reap / teardown loops); remaining risk: a link to a
   request that completed but was not yet reaped (one buffer of slack).
 - minor, documented: the getenv cache is shared by all tasks (a Shell-local variable as the first asker saw it).
+
+## 8. Killing the game from the debugger leaves the machine unusable for the next run (session lesson)
+- `debug_continue mode=kill` on a running GTACTW (job 24) ended the process without its cleanup: the minigl68k
+  context stayed owned by the dead task, so the next run failed `Host_Init: mglCreateContext(640x480, fullscreen
+  16-bit) failed`, and the audio std::thread ("gthread", pri 2) survived with its code freed until it hit an illegal
+  instruction (Software Failure #80000004 requester). Only a reboot recovers.
+- Rule for testing: quit the game with Ctrl-C (seen between frames) or its menu, never kill it; while a frame takes
+  minutes, wait. A possible hardening (not done): AudioAhi and the MiniGL context could be closed from an exit
+  handler that also runs on a Ctrl-C seen inside long loading/streaming loops.
