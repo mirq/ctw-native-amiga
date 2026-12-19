@@ -88,3 +88,13 @@ tick on this 68060: above the 33.3 ms a 30 fps frame has, before any drawing.
 
 ## Frame-rate meter
 Built and tested (features/fps-meter), on in the Amiga build; not yet seen on the machine (no game frame reached).
+
+## Later the same day
+- CPU lighting (features/cpu-lighting): `Host_Init: GL lighting computed on the CPU (... Radeon HD 5450 (Evergreen) ...)`
+  and no more `cp emit fail stage=0x2101`. The city was still not seen: no frame after the loading ring in > 15 min
+  (problem.md #0a).
+- A quit with Ctrl-C (seen at the next frame) ended cleanly: `textures: 24 live, 31 most at once, 0 names refused
+  (limit 2047)`, `[minigl.library] LibClose count=0`, rc 0.
+- Disk (readbench, idle): 20 MB via fread 17.2 s default buffer, 9.7 s with 256 KB, 8.9 s dos Read 64 KB.
+- Allocator (mallocbench, idle, priority 5): 20-23 us per malloc+free pair, flat from 1 000 to 100 000 live blocks.
+- With the 64 KB read buffer: GTACTW-headless loading 59.341 s, 600 walking ticks 80.284 s -> 34.9 ms per tick.

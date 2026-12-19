@@ -2,7 +2,7 @@
 
 Ranked by severity. Evidence in results.md.
 
-## 0. BLOCKER: the Evergreen minigl68k refuses lit draws; nothing of the city is drawn (open)
+## 0. The Evergreen minigl68k refuses lit draws (worked around: features/cpu-lighting)
 - `[minigl] cp emit fail stage=0x00002101 ... draws=0` from the first world frame on. backend_evergreen/library/
   eg_emit.c `Draw()` returns FALSE with stage 0x2101 for `RADEON3D_DRAW_LIGHTING | TEXGEN | PALETTE`
   ("not yet: lighting, texgen, palette"). The game draws its world with GL fixed-function lighting (one directional
@@ -11,6 +11,20 @@ Ranked by severity. Evidence in results.md.
   (`~/amiga/Evergreen_MiniGL`, other repo); (b) CPU lighting in amiga/src/gl_minigl_emul.cpp (send lit colours,
   lighting off) - the renderer plan's stage-2 "bake" covers static blocks only; (c) put the Radeon 9200 back.
 - Not tried: anything that changes what the game draws (the porting rules forbid approximations).
+
+## 0a. The first frame takes more than 15 minutes in the real game (open; the blocker after #0)
+- With CPU lighting (features/cpu-lighting) the lit draws no longer fail, but the screen stays on the loading ring:
+  no frame presented in > 15 min. Pause samples: `Game::tick` -> `WorldRenderer::stream` -> `build` ->
+  `WorldMap::build` -> `Pak::read` / `fread`, and `free` -> `MemMap::free` -> `Tree::fixRemove` (many small
+  allocations; ~20 us per malloc+free pair on this 68060, mallocbench).
+- On the PC (gdb breakpoint counts, 300 frames, same data): without a mission 30 `WorldRenderer::build`; with
+  `--mission kena01` (what the real game starts) 127 builds and 36 unloads, and each unload can rebuild its
+  neighbours. The real renderer also decodes and uploads each block's textures (the last run's exit statistics:
+  29 RGBA8 uploads, 36 MB), which the headless build skips.
+- Disk: 1.22 MB/s through stdio by default, 2.2 MB/s with a 64-256 KB buffer (features/stdio-buffer, applied).
+- Next steps (each a feature with plan and review): profile WorldRenderer::build per part on the 68060 (a
+  timer-driven sampler, or CTW_BENCH counters around map_.build / upload / textures); cut the allocations in
+  WorldMap::build; check why kena01 unloads and rebuilds blocks while the camera moves.
 
 ## 0b. The game logic alone takes 38 ms per tick (open; decides the 30 fps goal)
 - GTACTW-headless, 600 ticks walking: 38.2 ms per tick (68060 75 MHz). 30 fps needs tick + frame <= 33.3 ms; 15 fps
