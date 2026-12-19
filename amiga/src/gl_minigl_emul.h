@@ -17,6 +17,11 @@ void GlMiniGL_Install();
 // bridge can be installed again afterwards. The GL pointers must not be used after this.
 void GlMiniGL_Shutdown();
 
+// GL fixed-function lighting computed by the bridge (features/cpu-lighting), for a library that cannot light (the
+// Evergreen minigl68k refuses lit draws). Off until the host turns it on; kept across GlMiniGL_Install.
+void GlMiniGL_SetCpuLighting(bool on);
+bool GlMiniGL_CpuLighting();
+
 // Texture names handed out by MiniGL (its limit is 2047 live names): live now, the highest count seen, and how many
 // names glGenTextures could not supply (the game then holds name 0).
 unsigned GlMiniGL_LiveTextures();
@@ -30,6 +35,7 @@ struct MglExtra {
     void (*ActiveTextureARB)(unsigned int unit);
     void (*LightModelf)(unsigned int pname, float param);
     void (*ArrayElement)(int index);
+    void (*ColorPointer)(int size, unsigned int type, int stride, const void* pointer);
 };
 extern MglExtra g_mglx;
 

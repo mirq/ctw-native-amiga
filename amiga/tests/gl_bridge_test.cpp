@@ -6,6 +6,7 @@
 // Built for the m68k and run under vamos (make test); needs no game data and no hardware.
 #include <glad/gl.h>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -873,6 +874,141 @@ void testMisc() {
 }
 }  // namespace
 
+// ---------------------------------------------------------------------------------------------- lighting on the CPU
+// GL's lighting for one directional light, colour material (ambient and diffuse), scene ambient; worked by hand.
+bool near(float a, float b) { return a > b - 1.5f / 255.0f && a < b + 1.5f / 255.0f; }
+const FkEvent* lastDraw() {
+    for (int i = fk_n - 1; i >= 0; --i)
+        if (fk_log[i].op == FK_DRAW) return &fk_log[i];
+    return nullptr;
+}
+void litSetup(bool normalize) {
+    fresh();
+    GlMiniGL_SetCpuLighting(true);
+    const float pos[4] = {0, 0, 1, 0}, dif[4] = {0.5f, 0.6f, 0.7f, 1}, zero[4] = {0, 0, 0, 1};
+    const float amb[4] = {0.2f, 0.2f, 0.2f, 1};
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, zero);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb);
+    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);
+    if (normalize) glEnable(GL_NORMALIZE);
+    glEnable(GL_LIGHTING);
+    glColor4f(1.0f, 0.5f, 0.25f, 0.8f);
+}
+
+void testCpuLighting() {
+    static const float pts[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    static const float normals[9] = {0, 0, 2, 1, 0, 0, 0, 0, -1};   // N.L = 1 (after NORMALIZE), 0, < 0
+    litSetup(true);
+    CHECK(fk.lightfvCalls == 3 && fk.lightModelfvCalls == 1);   // passed on to MiniGL as well
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pts);
+    glNormalPointer(GL_FLOAT, 0, normals);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    const FkEvent* d = lastDraw();
+    CHECK(d && d->f[0] == 0.0f);   // MiniGL's lighting off for the draw
+    CHECK(d && d->f[1] == 1.0f);   // with a colour array
+    volatile float four = 4.0f;
+    if (std::sqrt((float)four) == 2.0f)   // vamos executes the 68060's FSQRT as a move: GL_NORMALIZE is checked on hardware
+        CHECK(d && near(d->f[2], 0.7f) && near(d->f[3], 0.4f) && near(d->f[4], 0.225f) && near(d->f[5], 0.8f));
+    else
+        std::printf("gl_bridge_test: sqrt is broken here (vamos): the GL_NORMALIZE colour is not checked\n");
+    CHECK(d && near(d->f[5], 0.8f));   // alpha: the diffuse alpha, no square root involved
+    const unsigned char* c = (const unsigned char*)fk.cptr;
+    CHECK2(c && c[4] == 51 && c[5] == 26 && c[6] == 13 && c[7] == 204, c ? c[4] : -1, c ? c[6] : -1);   // N.L 0: ambient only
+    CHECK(c && c[8] == 51 && c[9] == 26 && c[10] == 13);   // N.L < 0 counts as 0
+    CHECK(fk_cap(GL_LIGHTING) == 1 && fk.colorArray == 0);   // put back
+    CHECK(fk.color[0] == 1.0f && fk.color[1] == 0.5f && fk.color[2] == 0.25f && fk.color[3] == 0.8f);
+    CHECK(glIsEnabled(GL_LIGHTING));
+    const void* first = fk.cptr;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    CHECK(fk.cptr == first);   // the colour storage is kept, not reallocated per draw
+    CHECK(fk_errors == 0 && fk_badcap == 0);
+
+    // without GL_NORMALIZE the unit-less normal (0,0,2) gives N.L = 2: clamped to 1
+    litSetup(false);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pts);
+    glNormalPointer(GL_FLOAT, 0, normals);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    d = lastDraw();
+    CHECK(d && near(d->f[2], 1.0f) && near(d->f[3], 0.1f + 2 * 0.3f) && near(d->f[4], 0.05f + 2 * 0.175f));
+
+    // the light's position goes through the modelview of its glLightfv, the normal through the draw's
+    litSetup(true);
+    const float rotY90[16] = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1};   // (0,0,1) -> (1,0,0)
+    const float pos[4] = {0, 0, 1, 0};
+    std::memcpy(fk.mv, rotY90, sizeof fk.mv);
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);   // L = (1,0,0) in eye space
+    static const float nz[3] = {0, 0, 1};
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pts);
+    glNormalPointer(GL_FLOAT, 0, nz);
+    glDrawArrays(GL_POINTS, 0, 1);   // the draw's modelview turns (0,0,1) into (1,0,0): N.L = 1
+    d = lastDraw();
+    CHECK(d && near(d->f[2], 0.7f));
+    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    std::memcpy(fk.mv, identity, sizeof fk.mv);
+    glDrawArrays(GL_POINTS, 0, 1);   // now (0,0,1) . (1,0,0) = 0: ambient only
+    d = lastDraw();
+    CHECK(d && near(d->f[2], 0.2f));
+
+    // Begin/End: MiniGL's lighting off for the block, a lit colour per vertex, both put back at End
+    litSetup(true);
+    const float n[3] = {0, 0, 1}, side[3] = {1, 0, 0};
+    const int before = fk_n;
+    glBegin(GL_TRIANGLES);
+    glNormal3fv(n);
+    glVertex3f(1, 0, 0);
+    glNormal3fv(side);
+    glVertex3f(2, 0, 0);
+    glColor4f(0.0f, 1.0f, 1.0f, 1.0f);   // colour material follows a colour set inside the block
+    glNormal3fv(n);
+    glVertex3f(3, 0, 0);
+    glEnd();
+    std::vector<float> reds;
+    long beginLighting = -1;
+    for (int i = before; i < fk_n; ++i) {
+        if (fk_log[i].op == FK_BEGIN) beginLighting = fk_log[i].b;
+        if (fk_log[i].op == FK_VERTEX) reds.push_back(fk_log[i].f[3]);
+    }
+    CHECK(beginLighting == 0);
+    CHECK2(reds.size() == 3 && near(reds[0], 0.7f) && near(reds[1], 0.2f) && near(reds[2], 0.0f), (long)reds.size(), 0);
+    CHECK(fk_cap(GL_LIGHTING) == 1 && fk.color[0] == 0.0f && fk.color[1] == 1.0f);
+
+    // a positional light, and the bridge's lighting off: the draw goes to MiniGL lit, as before
+    litSetup(true);
+    const float positional[4] = {0, 0, 1, 1};
+    glLightfv(GL_LIGHT0, GL_POSITION, positional);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pts);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    d = lastDraw();
+    CHECK(d && d->f[0] == 1.0f && d->f[1] == 0.0f);
+    litSetup(true);
+    GlMiniGL_SetCpuLighting(false);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pts);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    d = lastDraw();
+    CHECK(d && d->f[0] == 1.0f && d->f[1] == 0.0f);
+    // lighting disabled by the game: nothing to do
+    litSetup(true);
+    glDisable(GL_LIGHTING);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pts);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    d = lastDraw();
+    CHECK(d && d->f[0] == 0.0f && d->f[1] == 0.0f);
+    GlMiniGL_SetCpuLighting(false);
+}
+
 int main() {
     testDrawTriangles();
     testDrawStrip();
@@ -894,6 +1030,7 @@ int main() {
     testUnpackAlignment();
     testQueriesAndShutdown();
     testMisc();
+    testCpuLighting();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

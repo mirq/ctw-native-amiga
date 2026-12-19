@@ -14,8 +14,8 @@ enum { FK_BEGIN = 1, FK_END, FK_VERTEX, FK_DRAW, FK_ELEM };
  * colour/texcoord current when it was submitted, so the test can check attributes (replayed vertices included). */
 typedef struct {
     short op;
-    long a, b, c;     /* BEGIN: a=mode; DRAW: a=mode b=first c=count; ELEM: a=index */
-    float f[6];       /* VERTEX: x y z, colour red, s, t */
+    long a, b, c;     /* BEGIN: a=mode b=GL_LIGHTING on; DRAW: a=mode b=first c=count; ELEM: a=index */
+    float f[6];       /* VERTEX: x y z, colour red, s, t; DRAW: GL_LIGHTING on, colour array on, its RGBA at first */
 } FkEvent;
 
 enum { FK_LOG_CAP = 10400, FK_CAPS = 32, FK_UNITS = 2 };
@@ -46,6 +46,11 @@ typedef struct {
     unsigned nextTex;
     int unpackAlign;
     unsigned texLimit;     /* names MiniGL hands out (2047); glGenTextures leaves the slots alone beyond it */
+    float mv[16];          /* GL_MODELVIEW_MATRIX the fake answers (column-major; identity after fk_reset) */
+    const void *cptr;      /* glColorPointer */
+    int csize; unsigned ctype; int cstride;
+    int colorArray;        /* GL_COLOR_ARRAY enabled */
+    int lightfvCalls, lightModelfvCalls;
 } FkState;
 extern FkState fk;
 

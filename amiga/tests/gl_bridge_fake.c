@@ -81,7 +81,7 @@ static void f_Begin(GLcontext c, GLenum mode)
     (void)c;
     if (g_inside) fk_errors++;
     g_inside = 1; g_count = 0;
-    ev(FK_BEGIN, (long)mode, 0, 0);
+    ev(FK_BEGIN, (long)mode, (long)fk.capOn[cap_slot(GL_LIGHTING)], 0);
 }
 static void f_End(GLcontext c)
 {
@@ -111,8 +111,16 @@ static void f_DrawArrays(GLcontext c, GLenum mode, GLint first, GLsizei count)
 {
     (void)c;
     if (g_inside || first < 0 || count < 0 || count > FK_BACKEND_MAX_VERTICES) { fk_errors++; return; }
+    FkEvent *e;
     if (count > fk_maxDraw) fk_maxDraw = count;
-    ev(FK_DRAW, (long)mode, first, count);
+    e = ev(FK_DRAW, (long)mode, first, count);
+    e->f[0] = (float)fk.capOn[cap_slot(GL_LIGHTING)];
+    e->f[1] = (float)fk.colorArray;
+    if (fk.colorArray && fk.cptr && fk.ctype == GL_UNSIGNED_BYTE && fk.csize == 4) {
+        const unsigned char *p = (const unsigned char *)fk.cptr + (long)first * (fk.cstride ? fk.cstride : 4);
+        int i;
+        for (i = 0; i < 4; i++) e->f[2 + i] = p[i] / 255.0f;
+    }
 }
 static void f_Color4f(GLcontext c, GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
@@ -137,6 +145,14 @@ static void f_Normal3fv(GLcontext c, GLfloat *v)
 }
 static void f_VertexPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)s; (void)t; (void)st; fk.vptr = p; }
 static void f_NormalPointer(GLcontext c, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)t; (void)st; fk.nptr = p; }
+static void f_ColorPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p)
+{
+    (void)c; fk.csize = s; fk.ctype = t; fk.cstride = st; fk.cptr = p;
+}
+static void f_EnableClientState(GLcontext c, GLenum a) { (void)c; if (a == GL_COLOR_ARRAY) fk.colorArray = 1; }
+static void f_DisableClientState(GLcontext c, GLenum a) { (void)c; if (a == GL_COLOR_ARRAY) fk.colorArray = 0; }
+static void f_Lightfv(GLcontext c, GLenum l, GLenum p, const GLfloat *v) { (void)c; (void)l; (void)p; (void)v; fk.lightfvCalls++; }
+static void f_LightModelfv(GLcontext c, GLenum p, const GLfloat *v) { (void)c; (void)p; (void)v; fk.lightModelfvCalls++; }
 static void f_TexCoordPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)s; (void)t; (void)st; fk.tptr = p; }
 static void f_GenTextures(GLcontext c, GLsizei n, GLuint *names)
 {
@@ -246,6 +262,7 @@ static void f_GetFloatv(GLcontext c, GLenum pname, GLfloat *out)
     case GL_CURRENT_NORMAL: for (i = 0; i < 3; i++) out[i] = fk.normal[i]; break;
     case GL_COLOR_CLEAR_VALUE: for (i = 0; i < 4; i++) out[i] = 0.0f; break;
     case GL_ALPHA_TEST_REF: out[0] = fk.alphaRef; break;
+    case GL_MODELVIEW_MATRIX: for (i = 0; i < 16; i++) out[i] = fk.mv[i]; break;
     default: out[0] = 0.0f; fk_errors++; break;
     }
 }
@@ -268,6 +285,7 @@ void fk_reset(void)
     fk.depthMask = 1;
     fk.texLimit = 2047;
     fk.unpackAlign = 4;
+    fk.mv[0] = fk.mv[5] = fk.mv[10] = fk.mv[15] = 1.0f;
     fk_n = 0; fk_errors = 0; fk_badcap = 0; fk_maxBlock = 0; fk_maxDraw = 0;
     g_inside = 0; g_count = 0;
 }
@@ -319,6 +337,11 @@ void fk_install(void)
     g_table.GLGetIntegerv = f_GetIntegerv;
     g_table.GLGetFloatv = f_GetFloatv;
     g_table.GLLightModelf = f_LightModelf;
+    g_table.GLColorPointer = f_ColorPointer;
+    g_table.GLEnableClientState = f_EnableClientState;
+    g_table.GLDisableClientState = f_DisableClientState;
+    g_table.GLLightfv = f_Lightfv;
+    g_table.GLLightModelfv = f_LightModelfv;
     MiniGLDispatch = &g_table;
     fk_reset();
 }

@@ -40,6 +40,7 @@
 #include <SDL.h>
 
 void GlMiniGL_Install();   // gl_minigl_emul.cpp: the GL table over MiniGL; call after mglCreateContext
+void GlMiniGL_SetCpuLighting(bool on);   // gl_minigl_emul.cpp: GL lighting computed by the bridge
 void GlMiniGL_Shutdown();  // gl_minigl_emul.cpp: frees the bridge buffers; before mglDeleteContext
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);  // gl_minigl_emul.cpp
 void AudioAhi_CloseAll();  // audio_ahi.cpp: closes the AHI device if the game left it open (it never calls Audio_Shutdown)
@@ -226,6 +227,13 @@ bool Host_Init(const char* title, int w, int h) {
     g_vsync = !g_fullscreen;
     mglEnableSync(g_vsync ? GL_TRUE : GL_FALSE);
     GlMiniGL_Install();
+    {   // The Evergreen library refuses lit draws (features/cpu-lighting): the bridge lights. CTW_CPULIGHT=1/0 forces it.
+        const char* id = MiniGLBase ? (const char*)((struct Library*)MiniGLBase)->lib_IdString : nullptr;
+        bool cpu = id && strstr(id, "Evergreen");
+        if (const char* e = envOrNull("CTW_CPULIGHT")) cpu = strcmp(e, "0") != 0;
+        GlMiniGL_SetCpuLighting(cpu);
+        if (cpu) printf("Host_Init: GL lighting computed on the CPU (%s)\n", id ? id : "forced");
+    }
 
     g_win = (struct Window*)mglGetInputWindowHandle();
     if (!g_win) g_win = (struct Window*)mglGetWindowHandle();

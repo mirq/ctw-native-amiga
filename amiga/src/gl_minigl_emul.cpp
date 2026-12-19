@@ -22,6 +22,7 @@
 // Nothing here includes MiniGL's headers (they clash with glad's); MiniGL is reached through the thunks.
 #include "gl_minigl_emul.h"
 #include <glad/gl.h>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -39,7 +40,8 @@ struct Real {
     R(GenTextures) R(DeleteTextures) R(BindTexture) R(TexImage2D) R(TexSubImage2D) R(TexParameteri) R(TexEnvi)
     R(PixelStorei) R(Enable) R(Disable) R(IsEnabled) R(BlendFunc) R(AlphaFunc) R(DepthFunc) R(DepthMask)
     R(Viewport) R(Scissor) R(CullFace) R(PolygonMode) R(ColorMaterial) R(ClearColor) R(Clear) R(ColorMask)
-    R(MatrixMode) R(GetIntegerv) R(GetFloatv)
+    R(MatrixMode) R(GetIntegerv) R(GetFloatv) R(EnableClientState) R(DisableClientState) R(Lightfv)
+    R(LightModelfv)
 #undef R
 };
 Real r;
@@ -189,6 +191,7 @@ struct Immediate {
     VRec ring[2];                   // the last two vertices (strip), ring[cur] the last
     VRec first;                     // a fan's first vertex
     int cur = 0;
+    bool lit = false;               // GL lighting computed here for this block (MiniGL's lighting is off during it)
 };
 Immediate g_im;
 
@@ -209,6 +212,9 @@ void imSetup(GLenum mode) {
     }
 }
 
+bool litPrepare();                                            // lighting on the CPU, below
+void litVertex(const float* n, const float* color, float out[4]);
+
 void imPutBackAttributes() {
     r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
     r.TexCoord2f(g.tc[0], g.tc[1]);
@@ -216,7 +222,13 @@ void imPutBackAttributes() {
 }
 
 void imReplay(const VRec& v) {
-    r.Color4f(v.c[0], v.c[1], v.c[2], v.c[3]);
+    if (g_im.lit) {
+        float c[4];
+        litVertex(v.n, v.c, c);
+        r.Color4f(c[0], c[1], c[2], c[3]);
+    } else {
+        r.Color4f(v.c[0], v.c[1], v.c[2], v.c[3]);
+    }
     r.TexCoord2f(v.t[0], v.t[1]);
     r.Normal3fv(v.n);
     r.Vertex3f(v.p[0], v.p[1], v.p[2]);
@@ -254,17 +266,30 @@ inline void imAdd(float x, float y, float z) {
             g_im.gotFirst = true;
         }
     }
+    if (g_im.lit) {
+        float c[4];
+        litVertex(g.normal, g.color, c);
+        r.Color4f(c[0], c[1], c[2], c[3]);
+    }
     r.Vertex3f(x, y, z);
     ++g_im.n;
 }
 
 void GLAD_API_PTR w_Begin(GLenum mode) {
+    const bool lit = litPrepare();   // colour per vertex: the current colour may change inside the block
     imSetup(mode);
+    g_im.lit = lit;
+    if (lit) r.Disable(GL_LIGHTING);
     r.Begin(mode);
 }
 void GLAD_API_PTR w_End() {
     g_im.in = false;
     r.End();
+    if (g_im.lit) {
+        g_im.lit = false;
+        r.Enable(GL_LIGHTING);
+        r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
+    }
 }
 void GLAD_API_PTR w_Vertex2f(GLfloat x, GLfloat y) { imAdd(x, y, 0.0f); }
 void GLAD_API_PTR w_Vertex3f(GLfloat x, GLfloat y, GLfloat z) { imAdd(x, y, z); }
@@ -392,6 +417,191 @@ void freeBuffers() {
     g_vArr = g_nArr = g_tArr = ArrayState{};
 }
 
+// ------------------------------------------------------------------------------------------ lighting on the CPU
+// GL 1.5 section 2.14.1 for what the game uses (features/cpu-lighting): directional lights, the scene ambient, colour
+// material, no specular (the material's default specular is 0 and nothing sets it), one-sided. A library that cannot
+// light (the Evergreen minigl68k refuses every lit draw) gets the lit colour per vertex with its own lighting off.
+// Other configurations (a positional or spot light, two-sided lighting) go to MiniGL unchanged.
+constexpr int kLights = 8;
+struct LightShadow {
+    float eye[4];          // GL_POSITION in eye space (the modelview of its glLightfv)
+    float amb[4], dif[4];
+    bool spot = false;     // a spot cutoff other than 180 was set
+};
+struct Lighting {
+    bool cpu = false;
+    LightShadow light[kLights];
+    float sceneAmb[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+    bool twoSide = false;
+    bool normalArray = false;            // GL_NORMAL_ARRAY enabled (client state shadow)
+    std::vector<unsigned char> colors;   // lit RGBA per array index: grows to the largest draw, kept
+    // set by litPrepare for one draw
+    float nm[9];                         // normal matrix: inverse transpose of the modelview's 3x3, row-major
+    float scale;                         // 1, or GL_RESCALE_NORMAL's factor
+    bool normalize;
+    int count;
+    float L[kLights][3], la[kLights][3], ld[kLights][3];
+    bool cm;                             // colour material on
+    GLenum cmMode;
+};
+Lighting g_lit;
+
+void litReset() {
+    const bool cpu = g_lit.cpu;
+    g_lit = Lighting{};
+    g_lit.cpu = cpu;
+    for (int i = 0; i < kLights; ++i) {
+        LightShadow& l = g_lit.light[i];
+        const float d = i == 0 ? 1.0f : 0.0f;   // GL_LIGHT0's diffuse is white, the others' black
+        l.eye[0] = 0; l.eye[1] = 0; l.eye[2] = 1; l.eye[3] = 0;
+        l.amb[0] = l.amb[1] = l.amb[2] = 0; l.amb[3] = 1;
+        l.dif[0] = l.dif[1] = l.dif[2] = d; l.dif[3] = 1;
+    }
+    g_lit.colors.reserve(4 * 4096);
+}
+
+// GL_LIGHTING on, the lights within the formula: fills the per-draw state and answers true.
+bool litPrepare() {
+    if (!g_lit.cpu || g_im.in || !r.IsEnabled(GL_LIGHTING) || g_lit.twoSide) return false;
+    g_lit.count = 0;
+    for (int i = 0; i < kLights; ++i) {
+        if (!r.IsEnabled(GL_LIGHT0 + i)) continue;
+        const LightShadow& l = g_lit.light[i];
+        if (l.eye[3] != 0.0f || l.spot) return false;   // positional or spot: not done here
+        float x = l.eye[0], y = l.eye[1], z = l.eye[2];
+        const float len = std::sqrt(x * x + y * y + z * z);
+        if (len > 0) { x /= len; y /= len; z /= len; }
+        float* L = g_lit.L[g_lit.count];
+        L[0] = x; L[1] = y; L[2] = z;
+        for (int k = 0; k < 3; ++k) { g_lit.la[g_lit.count][k] = l.amb[k]; g_lit.ld[g_lit.count][k] = l.dif[k]; }
+        ++g_lit.count;
+    }
+    float m[16];
+    r.GetFloatv(GL_MODELVIEW_MATRIX, m);
+    // A = the 3x3 (column-major m: A[row][col] = m[col * 4 + row]); the normal matrix is cofactor(A) / det(A).
+    const float a00 = m[0], a01 = m[4], a02 = m[8], a10 = m[1], a11 = m[5], a12 = m[9], a20 = m[2], a21 = m[6],
+                a22 = m[10];
+    const float c00 = a11 * a22 - a12 * a21, c01 = a12 * a20 - a10 * a22, c02 = a10 * a21 - a11 * a20;
+    const float c10 = a02 * a21 - a01 * a22, c11 = a00 * a22 - a02 * a20, c12 = a01 * a20 - a00 * a21;
+    const float c20 = a01 * a12 - a02 * a11, c21 = a02 * a10 - a00 * a12, c22 = a00 * a11 - a01 * a10;
+    const float det = a00 * c00 + a01 * c01 + a02 * c02;
+    const float inv = det != 0.0f ? 1.0f / det : 0.0f;
+    const float nm[9] = {c00 * inv, c01 * inv, c02 * inv, c10 * inv, c11 * inv, c12 * inv, c20 * inv, c21 * inv,
+                         c22 * inv};
+    std::memcpy(g_lit.nm, nm, sizeof nm);
+    g_lit.normalize = r.IsEnabled(GL_NORMALIZE) != 0;
+    g_lit.scale = 1.0f;
+    if (!g_lit.normalize && r.IsEnabled(GL_RESCALE_NORMAL)) {   // 1 / |third row of the inverse|
+        const float x = nm[2], y = nm[5], z = nm[8];
+        const float l = std::sqrt(x * x + y * y + z * z);
+        g_lit.scale = l > 0 ? 1.0f / l : 1.0f;
+    }
+    g_lit.cm = r.IsEnabled(GL_COLOR_MATERIAL) != 0;
+    g_lit.cmMode = g.cmMode;
+    return true;
+}
+
+// The material's ambient and diffuse for a current colour (colour material, else GL's defaults; glMaterial is not
+// used by the game and not shadowed).
+inline void litMaterial(const float* color, const float*& ca, const float*& cd) {
+    static const float kAmb[4] = {0.2f, 0.2f, 0.2f, 1.0f}, kDif[4] = {0.8f, 0.8f, 0.8f, 1.0f};
+    const bool both = g_lit.cm && g_lit.cmMode == GL_AMBIENT_AND_DIFFUSE;
+    ca = (both || (g_lit.cm && g_lit.cmMode == GL_AMBIENT)) ? color : kAmb;
+    cd = (both || (g_lit.cm && g_lit.cmMode == GL_DIFFUSE)) ? color : kDif;
+}
+
+inline float clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+
+void litVertex(const float* n, const float* color, float out[4]) {
+    const float* ca;
+    const float* cd;
+    litMaterial(color, ca, cd);
+    const float* M = g_lit.nm;
+    float x = M[0] * n[0] + M[1] * n[1] + M[2] * n[2];
+    float y = M[3] * n[0] + M[4] * n[1] + M[5] * n[2];
+    float z = M[6] * n[0] + M[7] * n[1] + M[8] * n[2];
+    if (g_lit.normalize) {
+        const float l = std::sqrt(x * x + y * y + z * z);
+        if (l > 0) { x /= l; y /= l; z /= l; }
+    } else {
+        x *= g_lit.scale; y *= g_lit.scale; z *= g_lit.scale;
+    }
+    float c[3];
+    for (int k = 0; k < 3; ++k) c[k] = g_lit.sceneAmb[k] * ca[k];
+    for (int i = 0; i < g_lit.count; ++i) {
+        const float* L = g_lit.L[i];
+        float d = x * L[0] + y * L[1] + z * L[2];
+        if (d < 0) d = 0;
+        for (int k = 0; k < 3; ++k) c[k] += g_lit.la[i][k] * ca[k] + d * g_lit.ld[i][k] * cd[k];
+    }
+    out[0] = clamp01(c[0]); out[1] = clamp01(c[1]); out[2] = clamp01(c[2]); out[3] = clamp01(cd[3]);
+}
+
+inline unsigned char toByte(float v) { return (unsigned char)(v * 255.0f + 0.5f); }
+
+// A lit glDrawArrays: the lit colours of [first, first + count) as a colour array, MiniGL's lighting off for the draw.
+// False when the draw is not lit here (the caller draws as usual).
+bool litArrays(GLint first, GLsizei count) {
+    if (first < 0 || count <= 0) return false;
+    const float* np = (const float*)arrayPointer(g_nArr);
+    const bool perVertex = g_lit.normalArray && np && g_nArr.type == GL_FLOAT;
+    // another normal type (or an array whose storage is gone): not lit here, the draw goes to MiniGL as it is
+    if (g_lit.normalArray && !perVertex) return false;
+    if (!litPrepare()) return false;
+    const size_t end = (size_t)first + (size_t)count;
+    if (g_lit.colors.size() < end * 4) g_lit.colors.resize(end * 4);
+    unsigned char* out = g_lit.colors.data();
+    const size_t step = perVertex ? (g_nArr.stride ? (size_t)g_nArr.stride : 3 * sizeof(float)) : 0;
+    float c[4];
+    if (!perVertex) litVertex(g.normal, g.color, c);   // one normal for every vertex
+    for (size_t i = (size_t)first; i < end; ++i) {
+        if (perVertex) litVertex((const float*)((const unsigned char*)np + i * step), g.color, c);
+        unsigned char* o = out + i * 4;
+        o[0] = toByte(c[0]); o[1] = toByte(c[1]); o[2] = toByte(c[2]); o[3] = toByte(c[3]);
+    }
+    r.Disable(GL_LIGHTING);
+    g_mglx.ColorPointer(4, GL_UNSIGNED_BYTE, 0, out);
+    r.EnableClientState(GL_COLOR_ARRAY);
+    return true;
+}
+void litArraysDone() {
+    r.DisableClientState(GL_COLOR_ARRAY);
+    r.Enable(GL_LIGHTING);
+    r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);   // the colour array leaves the current colour undefined
+}
+
+void GLAD_API_PTR w_Lightfv(GLenum light, GLenum pname, const GLfloat* p) {
+    r.Lightfv(light, pname, p);
+    if (light < GL_LIGHT0 || light >= GL_LIGHT0 + (GLenum)kLights || !p) return;
+    LightShadow& l = g_lit.light[light - GL_LIGHT0];
+    switch (pname) {
+        case GL_POSITION: {
+            float m[16];
+            r.GetFloatv(GL_MODELVIEW_MATRIX, m);
+            for (int k = 0; k < 4; ++k) l.eye[k] = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k] * p[3];
+            break;
+        }
+        case GL_AMBIENT: std::memcpy(l.amb, p, sizeof l.amb); break;
+        case GL_DIFFUSE: std::memcpy(l.dif, p, sizeof l.dif); break;
+        case GL_SPOT_CUTOFF: l.spot = p[0] != 180.0f; break;
+        default: break;   // specular: no effect (material specular 0); attenuation: positional lights only
+    }
+}
+void GLAD_API_PTR w_LightModelfv(GLenum pname, const GLfloat* p) {
+    r.LightModelfv(pname, p);
+    if (!p) return;
+    if (pname == GL_LIGHT_MODEL_AMBIENT) std::memcpy(g_lit.sceneAmb, p, sizeof g_lit.sceneAmb);
+    else if (pname == GL_LIGHT_MODEL_TWO_SIDE) g_lit.twoSide = p[0] != 0.0f;
+}
+void GLAD_API_PTR w_EnableClientState(GLenum a) {
+    if (a == GL_NORMAL_ARRAY) g_lit.normalArray = true;
+    r.EnableClientState(a);
+}
+void GLAD_API_PTR w_DisableClientState(GLenum a) {
+    if (a == GL_NORMAL_ARRAY) g_lit.normalArray = false;
+    r.DisableClientState(a);
+}
+
 // ------------------------------------------------------------------------------------------ DrawArrays split
 void drawFanChunks(GLint first, GLsizei count) {
     // A fan cannot be a contiguous range once it restarts (the first vertex repeats): feed it through
@@ -414,7 +624,15 @@ void drawFanChunks(GLint first, GLsizei count) {
     r.End();
 }
 
+void drawArraysSplit(GLenum mode, GLint first, GLsizei count);
+
 void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
+    const bool lit = litArrays(first, count);
+    drawArraysSplit(mode, first, count);
+    if (lit) litArraysDone();
+}
+
+void drawArraysSplit(GLenum mode, GLint first, GLsizei count) {
     if (count <= kMglMaxVertices || first < 0 || g_im.in) {
         r.DrawArrays(mode, first, count);
         return;
@@ -831,7 +1049,10 @@ void GLAD_API_PTR w_ColorMask(GLboolean cr, GLboolean cg, GLboolean cb, GLboolea
     }
     if (cr && cg && cb && ca) r.ColorMask(cr, cg, cb, ca);
 }
-void GLAD_API_PTR w_LightModeli(GLenum pname, GLint param) { g_mglx.LightModelf(pname, (GLfloat)param); }
+void GLAD_API_PTR w_LightModeli(GLenum pname, GLint param) {
+    if (pname == GL_LIGHT_MODEL_TWO_SIDE) g_lit.twoSide = param != 0;
+    g_mglx.LightModelf(pname, (GLfloat)param);
+}
 
 // glGet*: the queries MiniGL cannot answer come from the shadow.
 void GLAD_API_PTR w_GetIntegerv(GLenum pname, GLint* out) {
@@ -1020,8 +1241,12 @@ void seedState() {
 void GlMiniGL_Shutdown() {
     freeBuffers();
     std::vector<unsigned char>().swap(g_scratch);
+    std::vector<unsigned char>().swap(g_lit.colors);
     GlNull_InstallDefaults();   // GL calls after this reach harmless stubs, not the closed library
 }
+
+void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
+bool GlMiniGL_CpuLighting() { return g_lit.cpu; }
 
 unsigned GlMiniGL_LiveTextures() { return g_liveCount; }
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures) {
@@ -1041,7 +1266,8 @@ void GlMiniGL_Install() {
     CAP(BindTexture) CAP(TexImage2D) CAP(TexSubImage2D) CAP(TexParameteri) CAP(TexEnvi) CAP(PixelStorei)
     CAP(Enable) CAP(Disable) CAP(IsEnabled) CAP(BlendFunc) CAP(AlphaFunc) CAP(DepthFunc) CAP(DepthMask)
     CAP(Viewport) CAP(Scissor) CAP(CullFace) CAP(PolygonMode) CAP(ColorMaterial) CAP(ClearColor) CAP(Clear)
-    CAP(ColorMask) CAP(MatrixMode) CAP(GetIntegerv) CAP(GetFloatv)
+    CAP(ColorMask) CAP(MatrixMode) CAP(GetIntegerv) CAP(GetFloatv) CAP(EnableClientState) CAP(DisableClientState)
+    CAP(Lightfv) CAP(LightModelfv)
 #undef CAP
 
     freeBuffers();
@@ -1057,6 +1283,7 @@ void GlMiniGL_Install() {
     g_orphans.reserve(32);
     g_scratch.reserve(256 * 256 * 2);
     seedState();
+    litReset();
 
     glad_glBegin = w_Begin;
     glad_glEnd = w_End;
@@ -1110,6 +1337,10 @@ void GlMiniGL_Install() {
     glad_glClear = w_Clear;
     glad_glColorMask = w_ColorMask;
     glad_glLightModeli = w_LightModeli;
+    glad_glLightfv = w_Lightfv;
+    glad_glLightModelfv = w_LightModelfv;
+    glad_glEnableClientState = w_EnableClientState;
+    glad_glDisableClientState = w_DisableClientState;
     glad_glGetIntegerv = w_GetIntegerv;
     glad_glGetFloatv = w_GetFloatv;
     glad_glPixelStorei = w_PixelStorei;
