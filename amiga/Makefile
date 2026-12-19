@@ -80,14 +80,17 @@ GLNULL       := $(BUILD)/generated/gl_null.cpp
 PLATFORM_OBJ := $(patsubst %,$(BUILD)/amiga/%.o,$(PLATFORM_SRC))
 # Programs (not the unit tests) run main on a 1 MB stack of their own (src/amiga_stack.cpp: StackSwap through
 # ld --wrap=main), whatever stack the Shell or Workbench gave them, and see AmigaDOS variables through getenv
-# (src/amiga_env.cpp, ld --wrap=getenv), and read files through a 64 KB stdio buffer (src/amiga_stdio.cpp,
-# ld --wrap=fopen).
+# (src/amiga_env.cpp, ld --wrap=getenv), read files through a 64 KB stdio buffer (src/amiga_stdio.cpp,
+# ld --wrap=fopen), and allocate through their own malloc (src/amiga_malloc.c, ld --wrap of malloc & co. and of
+# newlib's _r entry points; features/amiga-malloc/plan.md).
+MALLOC_LD := $(foreach f,malloc free realloc calloc _malloc_r _free_r _realloc_r _calloc_r,-Wl,--wrap=$(f))
 ifeq ($(HOST),1)
 STACK_OBJ :=
 STACK_LD  :=
 else
-STACK_OBJ := $(BUILD)/amiga/src/amiga_stack.cpp.o $(BUILD)/amiga/src/amiga_env.cpp.o $(BUILD)/amiga/src/amiga_stdio.cpp.o
-STACK_LD  := -Wl,--wrap=main -Wl,--wrap=getenv -Wl,--wrap=fopen
+STACK_OBJ := $(BUILD)/amiga/src/amiga_stack.cpp.o $(BUILD)/amiga/src/amiga_env.cpp.o $(BUILD)/amiga/src/amiga_stdio.cpp.o \
+             $(BUILD)/amiga/src/amiga_malloc.c.o
+STACK_LD  := -Wl,--wrap=main -Wl,--wrap=getenv -Wl,--wrap=fopen $(MALLOC_LD)
 endif
 HEADLESS_OBJ := $(patsubst %,$(BUILD)/amiga/%.o,$(HEADLESS_SRC)) $(BUILD)/generated/gl_null.o
 LIBS         := -Wl,--start-group $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a -Wl,--end-group
@@ -98,7 +101,7 @@ LIBS         := -Wl,--start-group $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_eng
 AUDIO_SRC  := src/audio_ahi.cpp
 AUDIO_OBJ  := $(patsubst %,$(BUILD)/amiga/%.o,$(AUDIO_SRC))
 
-TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label gamefs_index
+TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label gamefs_index amiga_malloc
 
 .PHONY: all headless game dist hosttest ahitone test link-check clean
 all: $(BUILD)/libctw_engine.a $(BUILD)/libctw_gameplay.a $(BUILD)/GTACTW-headless
@@ -155,6 +158,12 @@ $(BUILD)/tests/gl_bridge_fake.o: tests/gl_bridge_fake.c tests/gl_bridge_fake.h
 	$(CC) -std=gnu11 $(CPU) -pthread $(OPT) $(DEFS) -I$(MINIGL)/include -Itests -Wall -c $< -o $@
 $(BUILD)/tests/gl_bridge: tests/gl_bridge_test.cpp $(GLBRIDGE_OBJ) $(BUILD)/tests/gl_bridge_fake.o $(BUILD)/libctw_engine.a
 	$(CXX) $(CXXFLAGS) -Isrc -Itests -I$(MINIGL)/include $< $(GLBRIDGE_OBJ) $(BUILD)/tests/gl_bridge_fake.o $(BUILD)/libctw_engine.a -o $@
+# amiga_malloc: the programs' allocator (src/amiga_malloc.c) with its wraps and its chunk walk
+$(BUILD)/tests/amiga_malloc.c.o: src/amiga_malloc.c src/amiga_malloc.h
+	@mkdir -p $(@D)
+	$(CC) -std=gnu11 $(CPU) -pthread $(OPT) -fno-builtin -Wall -DAMIGA_MALLOC_CHECK -c $< -o $@
+$(BUILD)/tests/amiga_malloc: tests/amiga_malloc_test.cpp $(BUILD)/tests/amiga_malloc.c.o
+	$(CXX) $(CXXFLAGS) -Isrc $< $(BUILD)/tests/amiga_malloc.c.o $(MALLOC_LD) -o $@
 # amiga_keys: the raw key table
 $(BUILD)/tests/amiga_keys: tests/amiga_keys_test.cpp src/amiga_keys.cpp
 	@mkdir -p $(@D)
@@ -174,6 +183,11 @@ $(BUILD)/GTACTW-headless: $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(HEADLESS_OB
 $(BUILD)/amiga/%.cpp.o: %.cpp | $(DEPS)/SDL2/include/SDL.h
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc -c $< -o $@
+
+# C without -malign-int or the port's includes (the allocator's block headers are its own layout)
+$(BUILD)/amiga/%.c.o: %.c
+	@mkdir -p $(@D)
+	$(CC) -std=gnu11 $(CPU) -pthread $(OPT) -fno-builtin -Wall -c $< -o $@
 
 $(GLNULL): tools/gen_gltable.py FORCE
 	@$(PYTHON) tools/gen_gltable.py $@
