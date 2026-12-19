@@ -98,3 +98,16 @@ Built and tested (features/fps-meter), on in the Amiga build; not yet seen on th
 - Disk (readbench, idle): 20 MB via fread 17.2 s default buffer, 9.7 s with 256 KB, 8.9 s dos Read 64 KB.
 - Allocator (mallocbench, idle, priority 5): 20-23 us per malloc+free pair, flat from 1 000 to 100 000 live blocks.
 - With the 64 KB read buffer: GTACTW-headless loading 59.341 s, 600 walking ticks 80.284 s -> 34.9 ms per tick.
+
+## The first city frame (CPU lighting, before culling)
+- A profile of the real game's first frames (amiga sampler, 3000 samples at 2 ms on the game task): ~67% of the
+  time outside the game's code (inside minigl68k.library), ~30% in the bridge's `litVertex` / `w_DrawArrays`, the
+  rest in game code. The game was rendering, each frame taking minutes: every loaded block drawn, lit and
+  transformed in full (no culling).
+- After the run was stopped, the monitor showed its last presented frame: the city (a lit, textured road with
+  kerbs and pavement) and the frame-rate meter top right reading "-- fps" (not one full smoothing step yet). Phone
+  photo kept outside the repository (it shows game graphics): ~/amiga/evidence-ctw/first-city-frame.jpg.
+- So on the HD 5450 the whole chain works: Evergreen minigl68k, the bridge's CPU lighting, textures, the HUD and
+  the meter. What is missing is speed: features/bridge-culling (committed, not yet measured on the machine).
+- After the debugger killed that run (it held the MiniGL context), the machine stopped answering the agent; a
+  reboot is needed (not done without the owner's OK).
