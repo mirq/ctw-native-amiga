@@ -3,6 +3,10 @@
 #include <string.h>
 #include "gl_bridge_fake.h"
 
+#ifndef GL_STENCIL_BUFFER_BIT   /* the R200 minigl.h has no stencil; GL 1.1 value */
+#define GL_STENCIL_BUFFER_BIT 0x00000400
+#endif
+
 FkEvent fk_log[FK_LOG_CAP];
 int fk_n;
 int fk_errors;

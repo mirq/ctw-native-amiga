@@ -47,11 +47,10 @@
 //  * errno is per thread (newlib-threads); the stack-size and locking facts above are why -pthread is required.
 //  * If AHI is missing or the unit cannot be opened, SDL_OpenAudioDevice returns 0 and the game runs silent.
 //
-// Latency: the game asks for 44100 Hz, 2048-frame buffers. One buffer is 2048 / 44100 = 46.4 ms. kBufs = 3 are in
-// flight: a sound started by the game is heard 46 to 139 ms later (about 93 ms on average) and the thread has two
-// buffers (93 ms) of slack to run the mixer even when a long main-task read holds the stdio/heap locks. Two buffers
-// would give 93 ms latency but only 46 ms of slack; kBufs is the knob to measure on the real machine (underruns are
-// audible as clicks). On a 68060 at 75 MHz the mixer should need well under 46 ms per 2048 frames. AHI mixes 44100 Hz
+// Latency: the game asks for 44100 Hz, 2048-frame buffers. One buffer is 2048 / 44100 = 46.4 ms. kBufs = 2 are in
+// flight (double buffering, the most AHI's ahir_Link chains): a sound started by the game is heard 46 to 93 ms later
+// and the thread has one buffer (46 ms) of slack to run the mixer. More slack would need bigger buffers, not more
+// of them (underruns are audible as clicks). On a 68060 at 75 MHz the mixer should need well under 46 ms per 2048 frames. AHI mixes 44100 Hz
 // natively on most Amiga sound cards; on Paula it resamples (CPU cost, set the unit in Prefs/AHI).
 #include <SDL.h>
 #include <atomic>
@@ -75,7 +74,10 @@ namespace {
 
 const ULONG kMinStack = 64 * 1024;
 const int kChildPri = 2;   // just above the game's main task (0)
-const int kBufs = 3;       // ring of AHI requests (see Latency above)
+// Two, not more: AHI starts a linked request only if the request it links to is playing. A third request linked to
+// one that is itself still waiting is never started and everything queued behind it stalls (measured on the CA0106
+// unit: 2 callbacks, then silence; with 2 requests 43 callbacks in 2 s). See features/hardware-acceptance/problem.md.
+const int kBufs = 2;       // ring of AHI requests (see Latency above)
 
 struct Dev {
     bool open;                       // the device exists (thread running)

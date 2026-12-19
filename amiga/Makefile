@@ -76,13 +76,14 @@ HEADLESS_SRC := src/host_headless.cpp src/gl_null_state.cpp $(VAMOS_FIX)
 GLNULL       := $(BUILD)/generated/gl_null.cpp
 PLATFORM_OBJ := $(patsubst %,$(BUILD)/amiga/%.o,$(PLATFORM_SRC))
 # Programs (not the unit tests) run main on a 1 MB stack of their own (src/amiga_stack.cpp: StackSwap through
-# ld --wrap=main), whatever stack the Shell or Workbench gave them.
+# ld --wrap=main), whatever stack the Shell or Workbench gave them, and see AmigaDOS variables through getenv
+# (src/amiga_env.cpp, ld --wrap=getenv).
 ifeq ($(HOST),1)
 STACK_OBJ :=
 STACK_LD  :=
 else
-STACK_OBJ := $(BUILD)/amiga/src/amiga_stack.cpp.o
-STACK_LD  := -Wl,--wrap=main
+STACK_OBJ := $(BUILD)/amiga/src/amiga_stack.cpp.o $(BUILD)/amiga/src/amiga_env.cpp.o
+STACK_LD  := -Wl,--wrap=main -Wl,--wrap=getenv
 endif
 HEADLESS_OBJ := $(patsubst %,$(BUILD)/amiga/%.o,$(HEADLESS_SRC)) $(BUILD)/generated/gl_null.o
 LIBS         := -Wl,--start-group $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a -Wl,--end-group

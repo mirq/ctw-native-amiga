@@ -3,6 +3,11 @@
 Quirks of the target, the toolchain and the test tools that the Amiga port (amiga/) works around. Keep this list
 current: every workaround in amiga/ points here or says the same thing next to the code.
 
+**Card (2026-12-19):** the A4000's Prometheus slot now holds a Radeon HD 5450 (PCI 1002:68F9, Evergreen.chip 1.6),
+not the Radeon 9200. Build with `MINIGL=~/amiga/Evergreen_MiniGL` and ship that tree's `minigl68k.library`
+(`make -f Makefile_dispatch_e68k.gcc LIBNAME=minigl68k.library`, 29.1, dispatch ABI 5) in `PROGDIR:Libs/`. The R200
+library loads but its init fails (`Radeon9200.chip` is not resident), so `OpenLibrary` returns NULL.
+
 ## Target and toolchain (m68k-amigaos-gcc 16.2-rc28, newlib)
 - **Big-endian.** All game data and our own tables are little-endian: every loader converts with port/src/os/le.h
   (feature endian-loaders). Saves, radio.dat and BMP screenshots stay little-endian on disk, so PC and Amiga files
@@ -25,6 +30,14 @@ current: every workaround in amiga/ points here or says the same thing next to t
   direct exit() from inside main leaves the 1 MB block allocated (the port returns from main). The `$STACK:` cookie
   in amiga_os.cpp is kept for systems that honour it (then no swap happens). Under vamos give `-H disable -m 65536`
   (its default RAM cannot hold the stack).
+- **getenv does not see AmigaDOS variables.** newlib's getenv() searches only `environ`, which the startup leaves
+  empty: `setenv X 1` (ENV:) and `set X 1` were invisible (measured on the A4000, 2026-12-19). Every program links
+  src/amiga_env.cpp with `-Wl,--wrap=getenv`: newlib first, else dos.library GetVar (local, then global), each name
+  read once and cached (a variable changed while the program runs is not seen).
+- **AHI links one level only.** A CMD_WRITE whose ahir_Link names a request that is itself still waiting is never
+  started, and everything queued behind it stalls (CA0106 unit, 2 callbacks then silence). audio_ahi.cpp keeps 2
+  requests in flight (classic double buffering).
+- **`assign ENV:` with no target removes the assign** (AmigaDOS): use `assign ENV: exists` / `list RAM:Env` to look.
 - **usleep is Delay(ceil(us / 20000))**: 20 ms granularity. Never rely on sub-tick sleeps.
 - **CLOCK_MONOTONIC** reads timer.device (microsecond class); CLOCK_REALTIME has 20 ms resolution.
 - **std::filesystem::relative / canonical** do not understand volume paths (PROGDIR:data, DH1:x): they treat them as
