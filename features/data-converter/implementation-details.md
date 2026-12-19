@@ -17,5 +17,8 @@
   pak/dxt.bin round trips incl. gaps, model validation, keep set).
 - PC trace on converted vs original data identical (logic does not depend on texture data); BMP identical.
 - Reviews: plan glm53-plan-reviewer; code Claude Opus (2 majors: 0xFFFF gaps, world/keep set). Fixed.
-- Open: the user's choice of PNG budget and world cap; on-screen look of 4444 without dithering; load time of the
+- Decision (user, 2026-12-19): 16-bit textures, world/model textures capped at 512 (the default);
+  --halve-world (256) stays as an option, e.g. for a possible Voodoo (3dfx) target, whose textures are limited to
+  256x256 (the non-world textures, up to 2048, would then need their own handling).
+- Open: the PNG budget (default --png auto, 768 MB); on-screen look of 4444 without dithering; load time of the
   larger game.pak on the 68060.
