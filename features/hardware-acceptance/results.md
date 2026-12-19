@@ -1,0 +1,90 @@
+# Hardware acceptance: results (A4000, 2026-12-19)
+
+Machine as found: A4000, TF4060 (68060, FPU, 75 MHz), Kickstart 3.1 (exec 40.10), ~250 MB fast RAM, Prometheus with a
+**Radeon HD 5450** (PCI 1002:68F9, `Evergreen.chip` 1.6 of 18.12.2026; the Radeon 9200 this port was planned for is
+no longer in the machine), AHI with the CA0106 driver (unit 0: 2 channels, 48 kHz), Roadshow over `a314eth`.
+
+Build: m68k-amigaos-gcc 16.2-rc28, `make -j16 dist MINIGL=~/amiga/Evergreen_MiniGL`; `minigl68k.library` 29.1 built
+from `~/amiga/Evergreen_MiniGL` (`Makefile_dispatch_e68k.gcc LIBNAME=minigl68k.library`) in `DH1:ctw/Libs/`.
+`make test` (vamos): 8/8 pass. PC: ctest 86/90 (the 4 failures, `loading_rendering`, `pause_rendering`,
+`gameplay_hud_rendering`, `weapon_hud_rendering`, fail identically without this session's changes: pixel checks on
+this PC's Mesa 25.2 / HD 4000).
+
+## 1. Screen and input: `hosttest` - PASS (fullscreen), window mode FAIL
+
+First run: `Host_Init: cannot open minigl68k.library (ABI 5, PROGDIR:Libs/ or LIBS:)`, exit 20. Cause: the R200
+library's init needs `Radeon9200.chip`, which is not resident (the card is an HD 5450). With the Evergreen build:
+
+```
+[mgl] fs=ok buffers=3 screen=0x400C6200 sb=0x400C6200 sb=0x4015C200 sb=0x401F2200
+Host_Init: 640x480 fullscreen 16-bit
+hosttest: 640x480, fullscreen=1 vsync=0
+key scancode 11 / text: 68     (h)
+key scancode 12 / text: 69     (i)
+key scancode 44 / text: 20     (space)
+key scancode 58                (F1)
+relative mouse on
+delta 40,20
+click mask 1 at 78,32
+hosttest: done, 1880 frames in 10.01 s, 4 keys, 1 clicks, 0 wheel notches
+```
+Exit 0; ESC quits (scancode 41, run ended at 7.46 s). Clear-only frame rate ~190-205 fps. A screenshot taken
+mid-run shows the 640x480x16 screen with the red clear colour changing over the capture (bands). Wheel not tested
+(no wheel event source in the remote tools).
+
+`setenv CTW_WINDOW 1` had no effect at first: newlib's getenv() does not read AmigaDOS variables (see problem.md,
+fixed by src/amiga_env.cpp). After the fix: `Host_Init: 640x480 window 32-bit`, `vsync=1`, but
+**`2 frames in 18.44 s`**: the window path on this 8-bit 1024x768 Workbench (vsync on) hardly draws. Open.
+
+## 2. Audio: `ahitone` - PASS after a fix
+
+Before: exit 20 both cycles, `callbacks 2 (expect ~43)`, `FAIL: too few callbacks`. After (2 requests in flight):
+
+```
+cycle 1: callbacks 43 (expect ~43), main loops 168, corrupt main 0 audio 0, after pause 0, after close 0, ...
+  exceptions caught in the audio thread: 3
+cycle 2: callbacks 43 (expect ~43), main loops 168, corrupt main 0 audio 0, after pause 0, after close 0, ...
+  exceptions caught in the audio thread: 6
+PASSED
+```
+`ahitone` rc 0, `ahitone exit` rc 0 (`exiting with the device open (atexit must close it)`, no guru, nothing on
+serial), `ahitone` again rc 0 PASSED. Not checked: what it sounds like (nobody listening; remote session).
+
+## Data on the machine
+Converted with `tools/prepare_amiga.py ../port/data /tmp/opencode/amiga-data --check` (1842 textures, 0 problems,
+1012 MB). On DH1:ctw/data: all 1509 files (name list byte-identical to the PC's); CRC-32 equal to the PC's copies:
+`rom.wad` 27b125b1, `game.pak` 9ecf7be4 (767852740 bytes), `small.lha` (the other 1507 files) d3708f83, unpacked
+with lha rc 0. Reading game.pak through a 64 KB fread loop took ~19 min (~0.7 MB/s) on DH1:.
+
+## 3. Tick time (step 5): `GTACTW-headless`
+
+| run | before (GameFs scans the drawer per open) | after (index once, features/datadir-index-once) |
+|---|---|---|
+| `--frames 0` (loading) | 212.018 s | **61.951 s** |
+| `--frames 600 --walk 0 1` | 235.464 s | 84.891 s |
+| per tick, (b1 - b0) / 600 | 39.1 ms | **38.2 ms** |
+
+Logs end with `bench: N s from Host_Init to Host_Shutdown`; both also print `audio:` / `sound_tables.bin / resbnk.bin
+invalid or no audio device` (the headless build has no audio device). The game logic alone needs 38 ms per 30 Hz
+tick on this 68060: above the 33.3 ms a 30 fps frame has, before any drawing.
+
+## 4. The game: `GTACTW` - FAIL (nothing of the city is drawn on the HD 5450)
+
+- Screen opens (640x480 16-bit, 3 buffers), the loading ring is drawn correctly (photo and screenshots).
+- First run (before the GameFs fix): > 25 min on the ring, then the Amiga reset itself (no Guru on serial; the
+  reset came while the debugger agent read the game's process memory, so the cause is not proven). Four pause
+  samples: `GameFs::open` -> `Data_List` -> `recursive_directory_iterator` / `fs::relative` / `stat`.
+- With the fix: init passes (`AI node data loaded`), `Game::run` starts; samples sit in `Game::tick` ->
+  `WorldRenderer::stream` -> `WorldMap::build` -> `Pak::read` -> `fread` / `read` (streaming the city from game.pak)
+  and the screen never changes from the ring (no frame presented in > 10 min). minigl68k prints:
+  ```
+  [minigl] cp emit fail stage=0x00002101 rec=21908 op=1 draws=0 resident=0 ops: 1/11 2/2683 ...
+  [minigl] cp emit fail stage=0x00002101 rec=21464 op=2 draws=0 resident=0 ops: 2/2683 ...   (16 reports, capped)
+  ```
+  `0x2101` is backend_evergreen/library/eg_emit.c `Draw()`: `/* not yet: lighting, texgen, palette */` - the
+  Evergreen library refuses every draw with GL lighting, and the game lights its world with fixed-function lighting.
+- `textures:` line, MINIGL_PERF counters, fps: not reached.
+- Stopping: Ctrl-C is only seen between frames; the first frame had not ended when this was written.
+
+## Frame-rate meter
+Built and tested (features/fps-meter), on in the Amiga build; not yet seen on the machine (no game frame reached).
