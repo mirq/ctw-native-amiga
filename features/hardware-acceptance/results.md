@@ -144,3 +144,6 @@ With sound on, the mixer takes about 60% of the CPU:
 - the mixer (fixed point, fewer voices, music at 11 kHz, or a non-MP3 format);
 - skinning cached per pose;
 - the game ticks.
+- Fixed-point sound-effect and music mixing on the 68k build: the mixer went from ~60% to ~56% of the time, and the
+  game from 0.41 to ~0.45 fps with sound. Most of what is left in the mixer is minimp3 (30% of the CPU at 22 kHz
+  mono). The mixer's time is wall time in the callback, which includes the music's disk reads.

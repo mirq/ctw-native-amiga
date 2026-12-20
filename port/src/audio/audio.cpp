@@ -135,6 +135,29 @@ static void mixSfx(int16_t* out, int frames) {
         // equal-power pan
         float a = (v.pan + 1.f) * 0.25f * 3.14159265f;
         float gl = cosf(a) * v.vol * master * 256.f, gr = sinf(a) * v.vol * master * 256.f;
+#if defined(__mc68000__)
+        // The 68060: the position as 16.16 fixed point and integer gains (the PC's arithmetic per sample in double
+        // and float cost most of the mixer's time); written back as a double at the end.
+        unsigned ip = (unsigned)v.pos;
+        unsigned fr = (unsigned)((v.pos - (double)ip) * 65536.0);
+        const unsigned st = (unsigned)(step * 65536.0 + 0.5);
+        const int igl = (int)gl, igr = (int)gr;
+        const unsigned char* data = v.data.data();
+        for (int i = 0; i < frames; ++i) {
+            if (ip >= v.len) {
+                if (!v.loop || !v.len) { v.active = false; break; }
+                ip %= v.len;
+            }
+            const int s = (int)data[ip] - 128;
+            int l = out[i * 2] + s * igl, r = out[i * 2 + 1] + s * igr;
+            out[i * 2] = (int16_t)(l < -32768 ? -32768 : l > 32767 ? 32767 : l);
+            out[i * 2 + 1] = (int16_t)(r < -32768 ? -32768 : r > 32767 ? 32767 : r);
+            fr += st;
+            ip += fr >> 16;
+            fr &= 0xFFFFu;
+        }
+        v.pos = (double)ip + (double)fr / 65536.0;
+#else
         for (int i = 0; i < frames; ++i) {
             unsigned i0 = (unsigned)v.pos;
             if (i0 >= v.len) {
@@ -148,6 +171,7 @@ static void mixSfx(int16_t* out, int frames) {
             out[i * 2 + 1] = (int16_t)std::max(-32768, std::min(32767, r));
             v.pos += step;
         }
+#endif
     }
 }
 
@@ -326,16 +350,46 @@ static void SDLCALL mix(void*, Uint8* out8, int len) {
     const double step = (double)s.rate / kOutRate;
     const float vol = g_volume.load();
     float peak = 0;
+#if defined(__mc68000__)
+    const int ivol = (int)(vol * 256.f + 0.5f);
+    int peakInt = 0;   // folded into `peak` where the PC sets g_level
+#endif
     for (int i = 0; i < frames; ++i) {
         size_t i0 = (size_t)s.pos;
         while (i0 + 1 >= s.bufFrames) {
             if (!refill(s)) {           // end of track
-                if (i0 >= s.bufFrames) { s.open = false; g_level = peak; return; }
+                if (i0 >= s.bufFrames) {
+#if defined(__mc68000__)
+                    peak = std::max(peak, (float)peakInt / 32768.f);
+#endif
+                    s.open = false; g_level = peak; return;
+                }
                 break;
             }
             i0 = (size_t)s.pos;
         }
         size_t i1 = std::min(i0 + 1, s.bufFrames - 1);
+#if defined(__mc68000__)
+        // The 68060: the same interpolation in fixed point (16-bit fraction, volume in 1/256); the equaliser's mono
+        // value is made only for the samples it analyses.
+        const int t16 = (int)((s.pos - (double)i0) * 65536.0);
+        int monoSum = 0;
+        for (int c = 0; c < 2; ++c) {
+            const int sc = s.channels == 1 ? 0 : c;
+            const int a = s.buf[i0 * s.channels + sc], b = s.buf[i1 * s.channels + sc];
+            const int x = a + (int)(((b - a) * t16) >> 16);
+            monoSum += x;
+            int v = (x * ivol) >> 8;
+            v = v < -32768 ? -32768 : v > 32767 ? 32767 : v;
+            out[i * 2 + c] = (int16_t)v;
+            const int mag = v < 0 ? -v : v;
+            if (mag > peakInt) peakInt = mag;
+        }
+        if (++g_bandPhase >= kBandStep) {
+            g_bandPhase = 0;
+            g_bands.add((float)monoSum * (0.5f / 32768.f));
+        }
+#else
         float t = (float)(s.pos - (double)i0);
         float mono = 0.f;
         for (int c = 0; c < 2; ++c) {
@@ -351,10 +405,14 @@ static void SDLCALL mix(void*, Uint8* out8, int len) {
             g_bandPhase = 0;
             g_bands.add(mono);
         }
+#endif
         s.pos += step;
         s.bufStart = (size_t)s.pos > 0 ? (size_t)s.pos - 1 : 0;   // frames before this can be dropped
         s.framesPlayed++;
     }
+#if defined(__mc68000__)
+    peak = std::max(peak, (float)peakInt / 32768.f);
+#endif
     g_level = peak;
     for (int b = 0; b < 8; ++b) g_bandOut[b] = g_bands.energy[b];
 }
