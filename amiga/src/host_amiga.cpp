@@ -51,6 +51,7 @@ void GlMiniGL_SetEvergreenHints(bool on);   // gl_minigl_emul.cpp: Evergreen's r
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);   // gl_minigl_emul.cpp
 void GlMiniGL_SiteStats(FILE* out, double now);   // gl_minigl_emul.cpp
 void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts);   // gl_minigl_emul.cpp
+unsigned long GlMiniGL_ImLitVertices();                         // gl_minigl_emul.cpp
 void GlMiniGL_SetGpuLighting(bool on);                             // gl_minigl_emul.cpp
 void GlMiniGL_SetTiming(bool on);                                  // gl_minigl_emul.cpp
 bool GlMiniGL_GpuLighting();
@@ -477,7 +478,8 @@ void OS_ScreenSwapBuffers() {
             GlMiniGL_GpuLitStats(&gpuD, &gpuX, why);
             std::fprintf(stderr, "[%.0f s] CPU lighting in glDrawArrays: %.1f s, %lu vertices; lit in the vertex "
                          "shader: %lu draws (%lu refused, lit on the CPU); left on the CPU: mode %lu, normals %lu, "
-                         "lights %lu, modelview %lu\n", now, litS, litV, gpuD, gpuX, why[0], why[1], why[2], why[3]);
+                         "lights %lu, modelview %lu; lit on the CPU in glBegin blocks: %lu vertices\n", now, litS, litV,
+                         gpuD, gpuX, why[0], why[1], why[2], why[3], GlMiniGL_ImLitVertices());
         }
         std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
                      "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,

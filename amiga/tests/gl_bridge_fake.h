@@ -56,6 +56,7 @@ typedef struct {
     int normalArrayAtDraw; /* ... at the last glDrawArrays */
     int hintCalls, staticArrays, dynamicColors, forgets, staticAtLastHint, staticAtDraw;   /* Evergreen hints */
     int lightfvCalls, lightModelfvCalls;
+    int lightingCalls;     /* glEnable / glDisable of GL_LIGHTING that reached the fake */
     /* EG_HINT_OBJECT_LIGHT (lighting in the vertex shader): offered (answers the query), on, its 12 floats; at the
      * last drawn draw; draws to refuse while on (dropped, counted for EG_QUERY_OBJLIGHT_DROPPED) */
     int objOffered, objOn, objOnAtDraw, objRefuseNext, objDropped;

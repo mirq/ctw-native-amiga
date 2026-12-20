@@ -76,7 +76,11 @@ public:
 
 private:
     BuildingSwaps swaps_;
-    struct LoadedBlock { int c = 0, r = 0; unsigned vbo = 0; WorldBlockMesh mesh; };
+    struct LoadedBlock { int c = 0, r = 0; unsigned vbo = 0; WorldBlockMesh mesh;
+                         float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // all its vertices' box (the draw culling)
+                         // its draws by render list (0..11), each list in draw order: render() visits each once
+                         std::vector<uint32_t> byList; uint32_t listStart[13] = {}; };
+    std::vector<uint8_t> blockOutside_;   // the draw culling, per block in blocks_ order this frame (kept: no allocation)
     struct WaterBlock { int16_t uvSize, counter; bool scrolls; int16_t uv[24]; };
     struct SpriteRect { uint16_t x, y, w, h; };
 
@@ -88,6 +92,7 @@ private:
     void renderWater(const WaterBlock& w, bool sea, uint32_t colour);
     void loadFxSprites();
     void fxSprite(int sprite, uint32_t argb, const float pos[3], float sx, float sy, const float right[3], const float up[3]);
+    bool fxSpriteLastUV(int sprite, float uv[2]) const;
     void renderLights(const WorldCamera& cam);
     void renderLightPools(const WorldCamera& cam);
     std::map<uint64_t, float> poolGround_;   // ground under each light, by position (NAN = unknown)

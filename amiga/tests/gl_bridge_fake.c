@@ -64,6 +64,7 @@ static void f_SetState(GLcontext c, GLenum cap, GLboolean on)
     int u = unit_cap_index(cap);
     (void)c;
     if (!known_cap(cap) || cap == GL_DEPTH_WRITEMASK) { fk_badcap++; return; }
+    if (cap == GL_LIGHTING) fk.lightingCalls++;
     if (u >= 0) fk.unitCap[fk.activeUnit & 1][u] = on ? 1 : 0;
     else fk.capOn[cap_slot(cap)] = on ? 1 : 0;
 }

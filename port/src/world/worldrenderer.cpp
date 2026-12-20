@@ -66,7 +66,14 @@ void WorldRenderer::upload(LoadedBlock& b) {
     glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(b.mesh.verts.size() * sizeof(WorldVertex)), b.mesh.verts.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    for (WorldDraw& d : b.mesh.draws) {   // each draw's box, for the draw culling (the vertices go below)
+    for (size_t i = 0; i < b.mesh.verts.size(); ++i) {   // the block's box and each draw's (the vertices go below)
+        const float p[3] = {b.mesh.verts[i].x, b.mesh.verts[i].y, b.mesh.verts[i].z};
+        for (int k = 0; k < 3; ++k) {
+            if (!i || p[k] < b.lo[k]) b.lo[k] = p[k];
+            if (!i || p[k] > b.hi[k]) b.hi[k] = p[k];
+        }
+    }
+    for (WorldDraw& d : b.mesh.draws) {
         bool any = false;
         for (uint32_t i = d.first; i < d.first + d.count && i < b.mesh.verts.size(); ++i) {
             const WorldVertex& w = b.mesh.verts[i];
@@ -78,6 +85,13 @@ void WorldRenderer::upload(LoadedBlock& b) {
             any = true;
         }
     }
+    b.byList.clear();   // the draws grouped by render list, each in draw order (lists past 11 are never drawn)
+    for (uint32_t list = 0; list < 12; ++list) {
+        b.listStart[list] = (uint32_t)b.byList.size();
+        for (uint32_t i = 0; i < b.mesh.draws.size(); ++i)
+            if (b.mesh.draws[i].list == list) b.byList.push_back(i);
+    }
+    b.listStart[12] = (uint32_t)b.byList.size();
     b.mesh.verts.clear();
     b.mesh.verts.shrink_to_fit();
 }
@@ -272,6 +286,21 @@ void WorldRenderer::fxSprite(int sprite, uint32_t argb, const float pos[3], floa
     vtx(-1, -1, u0, v1); vtx(1, -1, u1, v1); vtx(1, 1, u1, v0); vtx(-1, 1, u0, v0);
 }
 
+// The texture coordinate fxSprite's last vertex leaves current; false when it draws nothing (no such sprite).
+bool WorldRenderer::fxSpriteLastUV(int sprite, float uv[2]) const {
+    if (sprite >= (int)fxSprites_.size()) return false;
+    const SpriteRect& s = fxSprites_[sprite];
+    uv[0] = s.x / 256.f;
+    uv[1] = s.y / 256.f;
+    return true;
+}
+
+// A camera-facing sprite set around c, each corner within r on every axis: wholly outside one clip plane.
+static bool lampOutside(const float* mvp, const float c[3], float r) {
+    const float lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
+    return WorldRenderer_BoxOutside(mvp, lo, hi);
+}
+
 // RGB555 (red in the low bits) expanded to 8 bits per channel, as cLight::Render builds its colour words.
 static uint32_t lightColour(uint16_t c, uint32_t alpha) {
     return alpha << 24 | (uint32_t)((c & 0x1F) << 3) << 16 | (uint32_t)((c >> 5 & 0x1F) << 3) << 8 | (uint32_t)((c >> 10 & 0x1F) << 3);
@@ -386,6 +415,20 @@ void WorldRenderer::renderLights(const WorldCamera& cam) {
     glDisable(GL_LIGHTING);
     const int64_t cx = (int64_t)(cam.eye[0] * 4096.f), cy = (int64_t)(cam.eye[1] * 4096.f), cz = (int64_t)(cam.eye[2] * 4096.f);
     const uint32_t streakAlpha = (uint32_t)((8u * 0x1000u / 0x1Fu) * 0xFF000u) >> 24;   // sStreakAlpha = 8
+    // the draw culling (Amiga): a lamp whose sprites all lie wholly outside one clip plane is skipped (2,300 vertices
+    // a frame through glBegin, most of them off screen, features/render-perf)
+    float mvp[16];
+    if (g_drawCull) {
+        float P[16], V[16];
+        glGetFloatv(GL_PROJECTION_MATRIX, P);
+        glGetFloatv(GL_MODELVIEW_MATRIX, V);
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                mvp[c * 4 + r] = P[r] * V[c * 4] + P[4 + r] * V[c * 4 + 1] + P[8 + r] * V[c * 4 + 2] + P[12 + r] * V[c * 4 + 3];
+    }
+    bool lastSkipped = false;   // the colour and texture coordinate the last lamp leaves current (it sets them last)
+    uint32_t lastArgb = 0;
+    float lastUV[2] = {0, 0};
     glBegin(GL_QUADS);
     std::vector<const std::vector<WorldLight>*> lists;
     for (auto& kv : blocks_) lists.push_back(&kv.second->mesh.lights);
@@ -396,15 +439,21 @@ void WorldRenderer::renderLights(const WorldCamera& cam) {
             float p[3] = {l.x / 4096.f, l.y / 4096.f, l.z / 4096.f};
             int64_t dx = (cx - l.x) >> 4, dy = (cy - l.y) >> 4;
             uint64_t d2 = (uint64_t)(dx * dx + dy * dy);
+            float reach = 0.f;   // the lamp's sprites: half-sizes along right and up (|a| + |b| bounds each axis)
+            auto spriteReach = [&](float sx, float sy, float dz) { reach = std::max(reach, std::fabs(sx) + std::fabs(sy) + dz); };
             if (d2 <= 0x9C4000000ull) {   // type-0 lights: big faint glow + light streak when within range
                 int u4 = (int)std::sqrt((double)d2) - (int)((cz - l.z) >> 4);
                 if (freeView) u4 = std::min(u4, 0x800);   // (8 units: about the edge of the overhead picture)
                 int u6 = std::min(std::max(u4, 0), 0x2000);
                 int64_t u7 = u4 < 1 ? 0x800 : (((int64_t)(uint32_t)u4 * 0x800 + 0x800000) >> 12);
                 float s = (float)(((int64_t)cur * u7) >> 10) / 4096.f;
-                fxSprite(13, lightColour(l.colour, 0x20), p, s, s, cam.right, cam.up);
                 float ps[3] = {p[0], p[1], p[2] + 0x199 / 4096.f};
-                fxSprite(14, lightColour(l.colour, streakAlpha), ps, u6 * 12 / 4096.f, (u6 >> 1) / 4096.f, cam.right, cam.up);
+                spriteReach(s, s, 0.f);
+                spriteReach(u6 * 12 / 4096.f, (u6 >> 1) / 4096.f, 0x199 / 4096.f);
+                if (!g_drawCull || !lampOutside(mvp, p, reach + 0x333 / 4096.f + 1.f)) {   // (the core: below)
+                    fxSprite(13, lightColour(l.colour, 0x20), p, s, s, cam.right, cam.up);
+                    fxSprite(14, lightColour(l.colour, streakAlpha), ps, u6 * 12 / 4096.f, (u6 >> 1) / 4096.f, cam.right, cam.up);
+                }
             }
             float pm[3] = {p[0], p[1], p[2] + 0x333 / 4096.f};
             float core = 1.f;
@@ -415,9 +464,19 @@ void WorldRenderer::renderLights(const WorldCamera& cam) {
                 core = std::max(1.f, away * 0.0018f);
                 coreAlpha = (uint32_t)(0xF6 * std::clamp(1.f - (away - 250.f) / 600.f, 0.3f, 1.f));
             }
-            fxSprite(14, lightColour(l.colour, coreAlpha), pm, core, core, cam.right, cam.up);
+            const uint32_t coreArgb = lightColour(l.colour, coreAlpha);
+            if (g_drawCull && fxSpriteLastUV(14, lastUV)) {
+                lastArgb = coreArgb;
+                lastSkipped = lampOutside(mvp, pm, std::fabs(core) * 2.f);
+                if (lastSkipped) continue;
+            }
+            fxSprite(14, coreArgb, pm, core, core, cam.right, cam.up);
         }
     glEnd();
+    if (lastSkipped) {   // as if the skipped last sprite had set them
+        glColor4ub((GLubyte)(lastArgb >> 16), (GLubyte)(lastArgb >> 8), (GLubyte)lastArgb, (GLubyte)(lastArgb >> 24));
+        glTexCoord2f(lastUV[0], lastUV[1]);
+    }
     glDepthMask(GL_TRUE);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_BLEND);
@@ -487,6 +546,11 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
             for (int r = 0; r < 4; ++r)
                 mvp[c * 4 + r] = P[r] * V[c * 4] + P[4 + r] * V[c * 4 + 1] + P[8 + r] * V[c * 4 + 2] + P[12 + r] * V[c * 4 + 3];
     }
+    if (g_drawCull) {   // a block wholly outside: so is each of its draws (the per-draw tests are skipped)
+        blockOutside_.resize(blocks_.size());
+        size_t i = 0;
+        for (auto& kv : blocks_) blockOutside_[i++] = WorldRenderer_BoxOutside(mvp, kv.second->lo, kv.second->hi);
+    }
     // what the last draw leaves bound that the reset after the loop does not touch (its colour, its texture)
     bool lastSkipped = false;
     GLuint lastTex = 0;
@@ -522,11 +586,14 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
         if (list == 7) glEnable(GL_ALPHA_TEST); else glDisable(GL_ALPHA_TEST);
         float tint[3] = {1.f, 1.f, 1.f};
         if (list == 6) { tint[0] = 0.992f; tint[1] = 0.98f; tint[2] = 0.88f; }
+        size_t blockIndex = 0;
         for (auto& kv : blocks_) {
             LoadedBlock& b = *kv.second;
+            const bool blockOut = g_drawCull && blockOutside_[blockIndex++];
             bool bound = false;
-            for (const WorldDraw& d : b.mesh.draws) {
-                if (d.list != list || !d.count) continue;
+            for (uint32_t k = b.listStart[list]; k < b.listStart[list + 1]; ++k) {
+                const WorldDraw& d = b.mesh.draws[b.byList[k]];
+                if (!d.count) continue;
                 if (d.anim >= 0 && !(d.mask & b.mesh.anims[d.anim].current)) continue;   // animation frame
                 if (d.swapModel >= 0 && !swaps_.shown((uint16_t)d.swapModel)) continue;   // swapped out
                 if (onlyTex && atoi(onlyTex) != d.texture) continue;
@@ -536,7 +603,7 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
                     lastTex = tex;
                     lastColour[0] = tint[0]; lastColour[1] = tint[1]; lastColour[2] = tint[2];
                     lastColour[3] = list == 0 ? 1.f : d.alpha;
-                    lastSkipped = WorldRenderer_BoxOutside(mvp, d.lo, d.hi);
+                    lastSkipped = blockOut || WorldRenderer_BoxOutside(mvp, d.lo, d.hi);
                     if (lastSkipped) continue;   // wholly outside one clip plane: GL would draw none of it
                 }
                 if (!bound) {

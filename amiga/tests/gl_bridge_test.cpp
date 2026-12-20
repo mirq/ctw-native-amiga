@@ -925,12 +925,30 @@ void testCpuLighting() {
     // MGL_UBYTE_ARGB bytes
     CHECK2(c && c[4] == 204 && c[5] == 51 && c[6] == 26 && c[7] == 13, c ? c[4] : -1, c ? c[6] : -1);   // N.L 0: ambient only
     CHECK(c && c[9] == 51 && c[10] == 26 && c[11] == 13);   // N.L < 0 counts as 0
-    CHECK(fk_cap(GL_LIGHTING) == 1 && fk.colorArray == 0);   // put back
+    CHECK(fk_cap(GL_LIGHTING) == 0 && fk.colorArray == 0);   // MiniGL's lighting stays off (no toggle per draw)
     CHECK(fk.color[0] == 1.0f && fk.color[1] == 0.5f && fk.color[2] == 0.25f && fk.color[3] == 0.8f);
     CHECK(glIsEnabled(GL_LIGHTING));
     const void* first = fk.cptr;
+    const int toggles = fk.lightingCalls;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     CHECK(fk.cptr == first);   // the colour storage is kept, not reallocated per draw
+    CHECK2(fk.lightingCalls == toggles, fk.lightingCalls, toggles);   // no lighting toggle around each lit draw
+    {   // after a lit draw: one the bridge cannot light reaches MiniGL lit, then the game's lighting off: unlit
+        const float positional[4] = {0, 0, 1, 1}, directional[4] = {0, 0, 1, 0};
+        glLightfv(GL_LIGHT0, GL_POSITION, positional);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        const FkEvent* p = lastDraw();
+        CHECK(p && p->f[0] == 1.0f);
+        glLightfv(GL_LIGHT0, GL_POSITION, directional);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        p = lastDraw();
+        CHECK(p && p->f[0] == 0.0f && p->f[1] == 1.0f);   // the bridge's again: MiniGL's lighting off, colours
+        glDisable(GL_LIGHTING);
+        CHECK(fk_cap(GL_LIGHTING) == 0 && !glIsEnabled(GL_LIGHTING));
+        glEnable(GL_LIGHTING);
+        CHECK(glIsEnabled(GL_LIGHTING));
+    }
     CHECK(fk_errors == 0 && fk_badcap == 0);
 
     // without GL_NORMALIZE the unit-less normal (0,0,2) gives N.L = 2: clamped to 1
@@ -984,7 +1002,7 @@ void testCpuLighting() {
     }
     CHECK(beginLighting == 0);
     CHECK2(reds.size() == 3 && near(reds[0], 0.7f) && near(reds[1], 0.2f) && near(reds[2], 0.0f), (long)reds.size(), 0);
-    CHECK(fk_cap(GL_LIGHTING) == 1 && fk.color[0] == 0.0f && fk.color[1] == 1.0f);
+    CHECK(fk_cap(GL_LIGHTING) == 0 && glIsEnabled(GL_LIGHTING) && fk.color[0] == 0.0f && fk.color[1] == 1.0f);
 
     // a positional light, and the bridge's lighting off: the draw goes to MiniGL lit, as before
     litSetup(true);

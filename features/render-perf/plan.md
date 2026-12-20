@@ -64,6 +64,60 @@ lighting, depth mask, colour) that reach MiniGL, then `glDrawArrays`, where the 
 PC: forced on in a scratch build, the screenshots at `--newgame` frames 1500, 2200, 3000, 6000 and a 2500-tick drive
 are identical to off; it culled ~93 % of the world's draws there. Off (the PC's setting): the same images as before.
 
+## Step 2: MiniGL's lighting stays off while the bridge lights (amiga/src/gl_minigl_emul.cpp)
+
+The driver's own counters (the PERF_TIMING build, one run) name what makes MiniGL rebuild its whole draw state
+(`CapturePendingDrawState`, 17 % of a frame): the bumps of its state serial come from `glEnable` 139,642 and
+`glDisable` 139,640 times, in pairs, and 64 % of the full rebuilds follow a `glEnable`. The bridge lights every lit
+draw itself (the vertex shader, else the CPU) and turned MiniGL's `GL_LIGHTING` off before each such draw and on
+after it, so the next draw always found a changed state. (The bump addresses are relative to the inlined bump:
+one constant puts all ten right after a call in GTACTW, the thunks of glEnable, glDisable, glDepthMask,
+glBindTexture, glBlendFunc.)
+
+While the bridge lights (`g_lit.cpu`), the game's `GL_LIGHTING` is a shadow (`capEnabled`, PushAttrib/PopAttrib
+through it) and MiniGL's is changed only when it must differ (`mglLighting`): off for a draw the bridge lights, as the
+game set it for a lit draw the bridge leaves to MiniGL (`unlitDrawLighting`: a positional light, two-sided
+lighting). `GlMiniGL_SetCpuLighting` hands the state over in both directions. Lighting itself stays where it was: the
+array draws in the Radeon's vertex shader (gameplay: 1,400-1,960 draws per 10 s, 0 vertices on the CPU, 0
+refused); lit glBegin blocks are counted now ("lit on the CPU in glBegin blocks") to see whether they matter.
+
+Test: gl_bridge_test, two lit draws in a row reach MiniGL with no GL_LIGHTING call (`lightingCalls`); the checks that
+expected MiniGL's lighting back on after a lit draw now expect it off with `glIsEnabled` still true.
+
+## Step 3: a box per block first (port/src/world/worldrenderer.cpp)
+
+`WorldRenderer_BoxOutside` per draw was 6 % of a frame. Each block keeps the box of all its vertices; a block wholly
+outside skips its draws without their own test. Every draw in such a block is outside too, so the decisions are the
+same. PC, forced on: the same screenshots (frames 1500, 3000, 6000, a drive).
+
+## Step 4: each draw visited once; lamps culled (port/src/world/worldrenderer.cpp)
+
+- `render()` walked every draw of every block for each of the 12 render lists (3.6 % of a frame in its own code).
+  Each block now keeps its draws grouped by list, each list in draw order (`byList`, `listStart`, filled in
+  `upload`): the same draws in the same order, the same GL calls, on the PC too.
+- `renderLights` drew every lamp of every loaded block through glBegin (one block of ~2,300 vertices a frame: 30 ms
+  in the bridge's site report). With the draw culling on, a lamp whose glow and streak, or whose core, lie wholly
+  outside one clip plane (a box around the sprite centre: each corner of a camera-facing quad is within |sx| + |sy|
+  of it on every axis) is skipped; the current colour and texture coordinate after glEnd are put back when the last
+  core was skipped. PC, forced on, `--hour 23`/`--hour 2` scenes and a night drive: the same screenshots; 98 % of
+  lamps skipped.
+
+## Steps 2-4 measured (A4000, KEN_A01, audio off, frame sections on; 2026-12-20)
+
+| | step 1 | steps 2-4 |
+|---|---|---|
+| render (all) | 193-203 ms/frame | **152.7 ms/frame** |
+| world.render | 124-130 ms/frame | 82 ms/frame |
+| glDrawArrays in the bridge, per 10 s | 2.1 s | 1.1 s |
+| gameplay | 2.6-3.35 fps | 3.9 fps |
+| CPU lighting (array draws / glBegin blocks) | 0 / 0 vertices | 0 / 0 vertices |
+
+The lamp block still costs ~21 ms a frame for 536 vertices: the loop's own work over all ~570 lamps (next: a box per
+block's lamps). The HUD is ~35 ms a frame, ~2 ms per glBegin block (MiniGL's state capture after each state change).
+
+Sampler note: on the 68060 the samples of a function gather on the instruction after an FPU instruction (FPCR is
+0 in the game, checked; no traps): read the profile per function, not per instruction.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.
@@ -80,3 +134,8 @@ are identical to off; it culled ~93 % of the world's draws there. Off (the PC's 
   scan clamped to `tc_SPUpper` and done outside Disable. Minors applied: the sample buffer freed when calibration
   fails, a message when the file cannot be written, one `Assets_Texture` per draw (in the PC's order when off).
   Noted: samples.py places only one-line `.text` map entries and `t` symbols (enough for these builds).
+- Code review 2 (Claude Sonnet, steps 2-3): no blockers or majors. Minor applied: tests of the reverse transitions
+  (a light the bridge cannot do after a lit draw reaches MiniGL lit; then the bridge's own again; glDisable).
+- Code review 3 (Claude Sonnet, step 4): no blockers or majors. With the culling off the GL calls are unchanged; the
+  sprite boxes cover each quad (camera right/up are unit vectors); the state after glEnd is the uncut block's;
+  byList visits each list's draws in draw order.

@@ -60,6 +60,7 @@ constexpr GLenum kGlTexture0 = 0x84C0;
 double g_tTex = 0, g_tBuf = 0, g_tDraw = 0, g_tIm = 0, g_tImStart = 0, g_tImDraw = 0;
 double g_tLit = 0;   // the part of glDrawArrays spent lighting vertices on the CPU (GlMiniGL_LitSeconds)
 unsigned long g_litVerts = 0;   // vertices lit on the CPU for glDrawArrays
+unsigned long g_imLitVerts = 0;   // ... and inside glBegin/glEnd blocks (GlMiniGL_ImLitVertices)
 unsigned long g_imBatched = 0;   // Begin/End blocks drawn as one array
 double nowSec() {   // CLOCK_MONOTONIC: timer.device's microsecond counter (as amiga_os.cpp's OS_TimeAccurate)
     timespec t{};
@@ -134,16 +135,35 @@ const CapDef kCaps[] = {
 };
 constexpr int kNumCaps = (int)(sizeof kCaps / sizeof kCaps[0]);
 
+// While the bridge lights (g_lit.cpu: its CPU path or the vertex shader), the game's GL_LIGHTING is a shadow and
+// MiniGL's own stays off except for a lit draw the bridge leaves to MiniGL. It was turned off and on around every
+// lit draw: each toggle made MiniGL rebuild its whole draw state for the next draw (features/render-perf).
+bool g_lightOn = false;      // the game's GL_LIGHTING (while g_lit.cpu)
+bool g_mglLightOn = false;   // MiniGL's
+void mglLighting(bool on) {
+    if (on == g_mglLightOn) return;
+    g_mglLightOn = on;
+    if (on) r.Enable(GL_LIGHTING);
+    else r.Disable(GL_LIGHTING);
+}
+bool cpuLightingMode();   // g_lit.cpu (the lighting state is below)
+bool lightingOn() { return cpuLightingMode() ? g_lightOn : r.IsEnabled(GL_LIGHTING) != 0; }
+// Before a draw the bridge does not light: MiniGL's lighting as the game set it.
+void unlitDrawLighting() { if (cpuLightingMode()) mglLighting(g_lightOn); }
+
 // The game's view of GL_BLEND is the shadow: while the colour is masked off, MiniGL's own blend state is the mask's.
 bool capEnabled(GLenum cap) {
     if (cap == GL_STENCIL_TEST) return g.stencilTest;
     if (cap == GL_BLEND) return g.blendOn;
+    if (cap == GL_LIGHTING && cpuLightingMode()) return g_lightOn;
     return r.IsEnabled(cap) != 0;
 }
 
 void GLAD_API_PTR w_Enable(GLenum cap) {
     if (cap == GL_STENCIL_TEST) {   // no stencil buffer: shadow only
         g.stencilTest = true;
+    } else if (cap == GL_LIGHTING && cpuLightingMode()) {
+        g_lightOn = true;           // (MiniGL's follows at the draw that needs it)
     } else if (cap == GL_BLEND) {
         g.blendOn = true;
         if (!g.maskOff) r.Enable(cap);
@@ -154,6 +174,9 @@ void GLAD_API_PTR w_Enable(GLenum cap) {
 void GLAD_API_PTR w_Disable(GLenum cap) {
     if (cap == GL_STENCIL_TEST) {
         g.stencilTest = false;
+    } else if (cap == GL_LIGHTING && cpuLightingMode()) {
+        g_lightOn = false;
+        mglLighting(false);
     } else if (cap == GL_BLEND) {
         g.blendOn = false;
         if (!g.maskOff) r.Disable(cap);
@@ -294,6 +317,7 @@ inline void imAdd(float x, float y, float z) {
         if (g_im.lit) {
             litVertex(g.normal, g.color, c);
             col = c;
+            ++g_imLitVerts;
         }
         g_imBuf.push_back(IVtx{{x, y, z}, {toByteF(col[3]), toByteF(col[0]), toByteF(col[1]), toByteF(col[2])},
                                {g.tc[0], g.tc[1]}});
@@ -320,6 +344,7 @@ inline void imAdd(float x, float y, float z) {
         float c[4];
         litVertex(g.normal, g.color, c);
         r.Color4f(c[0], c[1], c[2], c[3]);
+        ++g_imLitVerts;
     }
     r.Vertex3f(x, y, z);
     ++g_im.n;
@@ -348,7 +373,8 @@ void GLAD_API_PTR w_Begin(GLenum mode) {
     const bool lit = litPrepare();   // colour per vertex: the current colour may change inside the block
     imSetup(mode);
     g_im.lit = lit;
-    if (lit) r.Disable(GL_LIGHTING);
+    if (lit) mglLighting(false);
+    else unlitDrawLighting();
     g_imBatch = imBatchable(mode, lit);
     if (g_imBatch) g_imBuf.clear();
     else r.Begin(mode);
@@ -375,8 +401,7 @@ void GLAD_API_PTR w_End() {
         st.sec += dt;
     }
     if (g_im.lit) {
-        g_im.lit = false;
-        r.Enable(GL_LIGHTING);
+        g_im.lit = false;   // (MiniGL's lighting stays off)
         r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
     }
 }
@@ -627,11 +652,13 @@ struct Lighting {
     GLenum cmMode;
 };
 Lighting g_lit;
+bool cpuLightingMode() { return g_lit.cpu; }
 
 void litReset() {
     const bool cpu = g_lit.cpu;
     g_lit = Lighting{};
     g_lit.cpu = cpu;
+    g_lightOn = g_mglLightOn = false;   // (a new context: lighting off)
     for (int i = 0; i < kLights; ++i) {
         LightShadow& l = g_lit.light[i];
         const float d = i == 0 ? 1.0f : 0.0f;   // GL_LIGHT0's diffuse is white, the others' black
@@ -644,7 +671,7 @@ void litReset() {
 
 // GL_LIGHTING on, the lights within the formula: fills the per-draw state and answers true.
 bool litPrepare() {
-    if (!g_lit.cpu || g_im.in || !r.IsEnabled(GL_LIGHTING) || g_lit.twoSide) return false;
+    if (!g_lit.cpu || g_im.in || !lightingOn() || g_lit.twoSide) return false;
     g_lit.count = 0;
     for (int i = 0; i < kLights; ++i) {
         if (!r.IsEnabled(GL_LIGHT0 + i)) continue;
@@ -830,7 +857,7 @@ void cpuLitDraw(GLenum mode, GLint first, GLsizei count);
 // A lit glDrawArrays drawn with the light in the vertex shader; false when it is not (the caller lights on the CPU).
 bool gpuLitDraw(GLenum mode, GLint first, GLsizei count) {
     if (!g_gpuLit || first < 0 || count <= 0) return false;
-    if (!r.IsEnabled(GL_LIGHTING)) return false;   // not lit at all
+    if (!lightingOn()) return false;   // not lit at all
     if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP && mode != GL_QUADS) { ++g_gpuLitWhy[0]; return false; }
     if (mode == GL_TRIANGLE_STRIP && count > kMglMaxVertices) { ++g_gpuLitWhy[0]; return false; }
     const float* np = (const float*)arrayPointer(g_nArr);
@@ -854,14 +881,13 @@ bool gpuLitDraw(GLenum mode, GLint first, GLsizei count) {
     const GLsizei chunk = mode == GL_TRIANGLES ? kMglMaxVertices - 1 : kMglMaxVertices;
     for (GLsizei s = 0; s < count; s += chunk) {
         const GLsizei n = count - s < chunk ? count - s : chunk;
-        r.Disable(GL_LIGHTING);
+        mglLighting(false);
         egDrawBegin(true);   // the static hint as for any draw; the normal array stays on
         g_mglx.Hint(kEgHintObjectLight, (GLenum)(uintptr_t)p);
         r.DrawArrays(mode, first + s, n);
         g_mglx.Hint(kEgHintObjectLight, 0);
         GLint dropped = 0;
         r.GetIntegerv(kEgQueryObjLightDropped, &dropped);
-        r.Enable(GL_LIGHTING);
         if (dropped) {
             ++g_gpuLitDrops;
             if (++g_gpuLitDropRun >= 64) g_gpuLit = false;   // refused every time: stop asking
@@ -929,7 +955,7 @@ bool litArrays(GLint first, GLsizei count) {
             o[0] = toByte(c[3]); o[1] = toByte(c[0]); o[2] = toByte(c[1]); o[3] = toByte(c[2]);
         }
     }
-    r.Disable(GL_LIGHTING);
+    mglLighting(false);
     // MiniGL's fast vertex fetch (r200_geometry.c FetchArrayVertex) takes packed ARGB colours and no normal array;
     // the generic one reads every component through a call. Lit here, MiniGL needs no normals.
     g_mglx.ColorPointer(4, kMglUbyteArgb, 0, out);
@@ -940,7 +966,6 @@ bool litArrays(GLint first, GLsizei count) {
 void litArraysDone() {
     r.DisableClientState(GL_COLOR_ARRAY);
     if (g_lit.normalArray) r.EnableClientState(GL_NORMAL_ARRAY);
-    r.Enable(GL_LIGHTING);
     r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);   // the colour array leaves the current colour undefined
 }
 
@@ -1091,6 +1116,7 @@ void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
 
 void cpuLitDraw(GLenum mode, GLint first, GLsizei count) {
     const bool lit = litArrays(first, count);
+    if (!lit) unlitDrawLighting();
     const bool normalsOff = egDrawBegin(lit);
     drawArraysSplit(mode, first, count);
     egDrawDone(normalsOff);
@@ -1815,7 +1841,16 @@ void GlMiniGL_Shutdown() {
     GlNull_InstallDefaults();   // GL calls after this reach harmless stubs, not the closed library
 }
 
-void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
+void GlMiniGL_SetCpuLighting(bool on) {   // the game's GL_LIGHTING moves between the shadow and MiniGL's own
+    if (on == g_lit.cpu) return;
+    if (on) {
+        g_lightOn = g_mglLightOn = r.IsEnabled(GL_LIGHTING) != 0;
+        g_lit.cpu = true;
+    } else {
+        mglLighting(g_lightOn);
+        g_lit.cpu = false;
+    }
+}
 void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
 void GlMiniGL_SetTiming(bool on) { g_timing = on; }
 void GlMiniGL_SetTextureCap(int texels) { g_texMax = texels; }
@@ -1829,6 +1864,7 @@ void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit) {
     *relit = g_litRelit;
     g_litReused = g_litRelit = 0;
 }
+unsigned long GlMiniGL_ImLitVertices() { const unsigned long n = g_imLitVerts; g_imLitVerts = 0; return n; }
 void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts) {
     *seconds = g_tLit;
     *verts = g_litVerts;
