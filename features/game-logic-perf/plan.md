@@ -138,6 +138,44 @@ Gameplay 2.0-2.4 fps (unchanged within noise: render 282 ms/frame dominates). PC
 3000 ticks of `--newgame` before and after, and the same `--trace` log. The lookups were ~10 % of logic on the
 68060; the rest is the narrow-phase maths inside those sections.
 
+## Step 3: the narrow phase (from per-function marks on the A4000)
+
+A diagnostic build with `PROF_SCOPE` at the top of the suspects (not committed), A4000 638 s, ms per frame of
+7 ticks: `PropDynamics::checkImpacts` 19.5 (all of "collideCars, prop impacts"; collideCars itself 0.5),
+`FollowPedCam::update` 21.9 (of it `sweptSphereHitsBoxes` 10.0, `staticLine` 9.3 for 2 calls a tick,
+`CameraObstruction::count` 4.1), `Player::integrate` 18.9 (player and peds; `constrainByCollision` 15.9),
+`Collision::candidates` 14.8 for 16 calls (0.9 ms a call).
+
+1. `candidates`: before each 64-bit squared-distance test (cylinders, rotated boxes, triangles; the 68060 has
+   no 32 x 32 -> 64 multiply, gcc builds each from 16-bit products), reject with 32-bit compares when one axis
+   distance alone is at least the reach (then its square alone is not below reach squared). Exact.
+2. `staticLine` (`lineHitsBoxes` left: no calls in these runs): before each shape's swept test, reject the shape when the segment's
+   bounding box, grown by the shape's extent plus a margin of 8 units, misses it (boxes: centre +- (hx + hy)
+   when rotated, which bounds any rotation; cylinders: x, y within r; triangles: their three vertices' box).
+   A hit's point lies on the segment (to within 1 unit of fixed-point rounding: the interpolation's error is
+   at most 4096 / den, den >= 1) and inside the shape (boxes: 0.2 units of the face; triangles: 0.1 units of
+   the plane), so the margin only ever skips shapes the swept test rejects. Only for segments under 64 units
+   on every axis (plan review 4: on longer ones the Q12 reciprocals' error grows with the length squared, and
+   the cylinder's products overflow). Checked by a PC build that runs both and aborts on any difference:
+   2.1 M shape tests over `--newgame` 40 k ticks and a 20 k-tick drive, none differ, 86 % skipped.
+4. `PropDynamics::checkImpacts`: the car's `boundRadius()` and `speed()` (a square root each) are taken once
+   per car and again after each `hit`, instead of once per nearby prop.
+3. `PropLibrary::footprint`: the result is cached in the prop's `Def` on first use (a prop's shapes never
+   change after loading; the tests set theirs before ticking).
+
+Step 3 measured (A4000 635 s, release build without the diagnostic marks; before = step 2's 636 s run):
+
+| section (ms/frame, 7 ticks) | before | after |
+|---|---|---|
+| tick (all) | 115.3 | 96.9 |
+| collideCars, prop impacts | 19.4 | 6.8 |
+| death, camera | 17.8 | 12.6 |
+| player advance | 14.8 | 13.8 |
+| peds.update | 9.0 | 9.5 |
+
+PC: `--newgame` frames 3000 and 6000 and a 2500-tick drive identical to step 2's build, same `--trace` logs (an
+empty mods folder on both: the bundled plugins change later frames by themselves).
+
 ## Review log
 
 - Plan review 1 (Claude Sonnet standing in for GLM/Sol): the 7-tick reasoning holds. Applied: no guard on the
@@ -154,3 +192,10 @@ Gameplay 2.0-2.4 fps (unchanged within noise: render 282 ms/frame dominates). PC
   a range past the end that checks the order.
 - Code review 3 (Sonnet, step 2): no blockers or majors; candidates() does not nest, no static Candidates site
   re-enters. Minor left: the bitmap is refilled for cells without prop shapes.
+- Plan review 4 (Sonnet, step 3): the margin argument fails for long segments (Q12 reciprocal error grows with
+  the length squared; cylinder products overflow): applied, the rejection only below 64 units per axis. Item 1
+  exact for any sign of the reach (it uses |reach|); the footprint cache is safe for the tests (set before use).
+- Code review 4 (Sonnet, step 3): no blockers or majors. Minors: the new staticLine check does not separate the
+  cheap rejection from the swept test (the PC differential run is the evidence; recorded above); the plan
+  named `lineHitsBoxes` (left unchanged, corrected); the footprint cache is stale if a Def's shapes change after
+  first use (none do). checkImpacts' cached square roots reviewed separately: identical.

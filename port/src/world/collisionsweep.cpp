@@ -29,6 +29,12 @@ static void normalise(int32_t v[3]) {
 }
 
 // ------------------------------------------------------------------------------------------------ candidates
+// One axis alone at least |reach| away: the squared distance is not below reach squared either. Skips the 64-bit
+// products (built from 16-bit ones on the 68060) for most shapes; the squared test decides the rest unchanged.
+static inline bool farOnAnAxis(int64_t dx, int64_t dy, int64_t dz, int64_t reach) {
+    const int64_t r = reach < 0 ? -reach : reach;
+    return (dx < 0 ? -dx : dx) >= r || (dy < 0 ? -dy : dy) >= r || (dz < 0 ? -dz : dz) >= r;
+}
 void Collision::candidates(const int32_t p[3], int32_t R, bool groundSlab, Candidates& out, bool physicalProps) {
     out.boxes.clear(); out.cyls.clear(); out.tris.clear();
     int cx, cy;
@@ -61,12 +67,14 @@ void Collision::candidates(const int32_t p[3], int32_t R, bool groundSlab, Candi
                 if (std::abs(dx) <= b.hx + R && std::abs(dy) <= b.hy + R) out.boxes.push_back(&b);
             } else {
                 int64_t rr = (int64_t)b.hx + R + b.hy;
+                if (farOnAnAxis(dx, dy, 0, rr)) continue;
                 if ((int64_t)dx * dx + (int64_t)dy * dy < rr * rr) out.boxes.push_back(&b);
             }
         }
         for (const Cyl& c : C->cyls) {    // GenerateCylinderCandidateList
             if (separate(&c-C->cyls.data(),1)) continue;
             int64_t dx = p[0] - c.x, dy = p[1] - c.y, rr = (int64_t)c.r + R;
+            if (farOnAnAxis(dx, dy, 0, rr)) continue;
             if (dx * dx + dy * dy < rr * rr) out.cyls.push_back(&c);
         }
         for (const Mesh& m : C->meshes) { // GenerateMeshCandidateList
@@ -75,6 +83,7 @@ void Collision::candidates(const int32_t p[3], int32_t R, bool groundSlab, Candi
             for (const Tri& t : m.tris) {
                 if (t.v[0] * 3 + 2 >= (int)m.verts.size() || t.v[1] * 3 + 2 >= (int)m.verts.size() || t.v[2] * 3 + 2 >= (int)m.verts.size()) continue;
                 int64_t dx = t.p[0] - p[0], dy = t.p[1] - p[1], dz = t.p[2] - p[2], rr = (int64_t)R + t.radius * 0x1000;
+                if (farOnAnAxis(dx, dy, dz, rr)) continue;
                 if (dx * dx + dy * dy + dz * dz < rr * rr) out.tris.push_back({&t, m.verts.data()});
             }
         }
@@ -520,9 +529,39 @@ bool Collision::lineHitsBoxes(const int32_t a[3], const int32_t b[3], bool skipF
     return false;
 }
 
+// staticLine's cheap rejection: the segment a -> b, its bounding box grown by kLineMargin, misses [lo, hi] on an
+// axis. A swept test's hit lies on the segment to within ~1 unit of fixed-point rounding and on its shape (boxes
+// within 0.2 units of a face, triangles 0.1 units of the plane): 8 units of margin only skip shapes it rejects.
+// Only for segments under 64 units on every axis: on longer ones the swept tests' Q12 reciprocals (an error that
+// grows with the length squared) and the cylinder's products (overflow) can place a hit further out.
+static constexpr int64_t kLineMargin = 8 * 4096;
+static inline bool shortLine(const int32_t a[3], const int32_t b[3]) {
+    for (int k = 0; k < 3; ++k) if (std::abs((int64_t)b[k] - a[k]) >= ((int64_t)1 << 18)) return false;
+    return true;
+}
+static inline bool lineMissesRange(const int32_t a[3], const int32_t b[3], int k, int64_t lo, int64_t hi) {
+    return (int64_t)std::max(a[k], b[k]) + kLineMargin < lo || (int64_t)std::min(a[k], b[k]) - kLineMargin > hi;
+}
+static inline bool lineMissesBox(const int32_t a[3], const int32_t b[3], const Collision::Box& box) {
+    const int64_t ex = box.angle ? (int64_t)box.hx + box.hy : box.hx, ey = box.angle ? ex : box.hy;   // any rotation
+    return lineMissesRange(a, b, 0, (int64_t)box.cx - ex, (int64_t)box.cx + ex) ||
+           lineMissesRange(a, b, 1, (int64_t)box.cy - ey, (int64_t)box.cy + ey) ||
+           lineMissesRange(a, b, 2, (int64_t)box.cz - box.hz, (int64_t)box.cz + box.hz);
+}
+static inline bool lineMissesCyl(const int32_t a[3], const int32_t b[3], const Collision::Cyl& c) {   // (x, y only)
+    return lineMissesRange(a, b, 0, (int64_t)c.x - c.r, (int64_t)c.x + c.r) ||
+           lineMissesRange(a, b, 1, (int64_t)c.y - c.r, (int64_t)c.y + c.r);
+}
+static inline bool lineMissesTri(const int32_t a[3], const int32_t b[3], const int32_t* v0, const int32_t* v1, const int32_t* v2) {
+    for (int k = 0; k < 3; ++k)
+        if (lineMissesRange(a, b, k, std::min({v0[k], v1[k], v2[k]}), std::max({v0[k], v1[k], v2[k]}))) return true;
+    return false;
+}
+
 bool Collision::staticLine(const int32_t a[3], const int32_t b[3], uint32_t flags, LineHit* out) {
     std::vector<std::pair<int, int>> cells;
     cellsNearSegment(a, b, cells);
+    const bool cull = shortLine(a, b);
     LineHit best;
     int32_t nearest = INT32_MAX;
     bool found = false;
@@ -542,7 +581,7 @@ bool Collision::staticLine(const int32_t a[3], const int32_t b[3], uint32_t flag
         if (boxes && (flags & 0x2000)) {
             boxes = false;
             for (const Box& box : c->boxes)
-                if (!(box.flags & 2) && sweptVertVBox(a, b, box, p, n, t)) { boxes = true; break; }
+                if (!(box.flags & 2) && !(cull && lineMissesBox(a, b, box)) && sweptVertVBox(a, b, box, p, n, t)) { boxes = true; break; }
             // The reference exits the entire query if this prepass has no hit. In nearest mode
             // its pending result is only published after all cells have been visited.
             if (!boxes) {
@@ -554,7 +593,7 @@ bool Collision::staticLine(const int32_t a[3], const int32_t b[3], uint32_t flag
         if (boxes) {
             for (const Box& box : c->boxes) {
                 if ((flags & 0x1000) && (box.flags & 4)) continue;
-                if (!sweptVertVBox(a, b, box, p, n, t)) continue;
+                if ((cull && lineMissesBox(a, b, box)) || !sweptVertVBox(a, b, box, p, n, t)) continue;
                 record(p, n, t, &box);
                 if ((flags & 0xC0000000) == 0x80000000) { if (out) *out = best; return true; }
             }
@@ -574,12 +613,14 @@ bool Collision::staticLine(const int32_t a[3], const int32_t b[3], uint32_t flag
             }
         }
         if (flags & 0x400) for (const Cyl& cyl : c->cyls) {
-            if (!sweptVertVCylinder(a, b, cyl, p, n, t)) continue;
+            if ((cull && lineMissesCyl(a, b, cyl)) || !sweptVertVCylinder(a, b, cyl, p, n, t)) continue;
             record(p, n, t, nullptr);
             if ((flags & 0xC0000000) == 0x80000000) { if (out) *out = best; return true; }
         }
         if (flags & 0x100) for (const Mesh& mesh : c->meshes) for (const Tri& tri : mesh.tris) {
             if (tri.v[0]*3+2 >= mesh.verts.size() || tri.v[1]*3+2 >= mesh.verts.size() || tri.v[2]*3+2 >= mesh.verts.size()) continue;
+            const int32_t* V = mesh.verts.data();
+            if (cull && lineMissesTri(a, b, V + tri.v[0] * 3, V + tri.v[1] * 3, V + tri.v[2] * 3)) continue;
             if (!sweptVertVTri(a, b, {&tri,mesh.verts.data()}, p, n, t)) continue;
             record(p, n, t, nullptr);
             if ((flags & 0xC0000000) == 0x80000000) { if (out) *out = best; return true; }

@@ -61,7 +61,8 @@ public:
     bool physics(int prop, Physics& out) const;  // SetupDynamimcPropData's first primitive, local Q12
 private:
     struct Shape { uint32_t type; int32_t v[6]; };
-    struct Def { uint16_t model, broken; int8_t kind = 0; std::vector<Shape> shapes; };
+    struct Def { uint16_t model, broken; int8_t kind = 0; std::vector<Shape> shapes;
+                 mutable float footprintRadius = -1.f, footprintHeight = 0.f; };   // footprint(), on first use
     struct Light { uint16_t prop; uint8_t type; int32_t offset[3]; int32_t size; uint16_t colour; };
     std::vector<Def> defs_;
     std::vector<Light> lights_;

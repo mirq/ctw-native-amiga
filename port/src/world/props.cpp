@@ -115,6 +115,9 @@ const Model* PropLibrary::smashedModel(int prop) {
 void PropLibrary::footprint(int prop, float& radius, float& height) const {
     radius = height = 0.f;
     if (prop < 0 || prop >= (int)defs_.size()) return;
+    // Cached: a prop's shapes do not change after loading, and checkImpacts asks for every nearby prop per tick
+    const Def& def = defs_[prop];
+    if (def.footprintRadius >= 0.f) { radius = def.footprintRadius; height = def.footprintHeight; return; }
     int32_t meshOffset[3]{};
     for (const Shape& s : defs_[prop].shapes) {
         if (s.type == 4) { std::copy(s.v, s.v + 3, meshOffset); continue; }
@@ -132,6 +135,7 @@ void PropLibrary::footprint(int prop, float& radius, float& height) const {
         radius = std::max(radius, off + r);
         height = std::max(height, s.v[2] / 4096.f + h);
     }
+    def.footprintRadius = radius; def.footprintHeight = height;
 }
 
 const Model* PropLibrary::model(int prop) {

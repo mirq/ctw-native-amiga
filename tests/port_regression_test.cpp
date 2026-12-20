@@ -725,6 +725,13 @@ struct CollisionTestAccess {
         for (size_t i = 1; ordered && i < candidates.boxes.size(); ++i) ordered = candidates.boxes[i-1]->hz < candidates.boxes[i]->hz;
         for (const Collision::Box* b : candidates.boxes) if ((b->hz >= 4096+20 && b->hz < 4096+25) || b->hz >= 4096+68) ordered = false;
         check(ordered, "vehicle world queries drop exactly the physical props' shapes, in order");
+        // staticLine's segment box: a short line reaching a box's face hits it, one stopping short does not, and
+        // a line over 64 units (no cheap rejection) finds the same box
+        boxes.assign(1, {p[0] + 3 * 4096, p[1], 4096, 4096, 4096, 4096, 0, 0});
+        const int32_t from[3] = {p[0], p[1], 4096}, reach[3] = {p[0] + 2 * 4096 + 100, p[1], 4096},
+                      shortOf[3] = {p[0] + 2 * 4096 - 100, p[1], 4096}, across[3] = {p[0] + 70 * 4096, p[1], 4096};
+        check(col.staticLine(from, reach, 0x200) && !col.staticLine(from, shortOf, 0x200) && col.staticLine(from, across, 0x200),
+              "static line queries hit a box at the end of a short line, miss one past it, and hit it from far");
     }
 };
 

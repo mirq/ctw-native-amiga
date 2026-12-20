@@ -492,6 +492,8 @@ void PropDynamics::checkImpacts(Game& g) {
     for(Vehicle& car:g.cars) {
         for(Loose& l:loose_) hit(g,car,l);
         if(car.speed() < 41) continue;
+        // (two square roots per prop: kept, and taken again only after a hit, which may change them)
+        int32_t carBound=car.boundRadius(), carSpeed=car.speed();
         int cx,cy; Collision::cellOfPos(car.pos[0],car.pos[1],cx,cy);
         for(int x=cx-1;x<=cx+1;++x) for(int y=cy-1;y<=cy+1;++y) {
             const auto* list=g.collision.props(x,y); if(!list) continue;
@@ -499,11 +501,12 @@ void PropDynamics::checkImpacts(Game& g) {
                 if((*list)[i].state != 0 || (*list)[i].kind == 1) continue; // garage doors have a separate infinite-mass controller
                 const auto& p=(*list)[i];
                 float radius,height; g.props.footprint(p.prop,radius,height);
-                const double reach=car.boundRadius()+radius*4096+car.speed()/25.0;
+                const double reach=carBound+radius*4096+carSpeed/25.0;
                 const double dx=(double)car.pos[0]-p.x,dy=(double)car.pos[1]-p.y;
                 if(dx*dx+dy*dy > reach*reach) continue;
                 Loose l=makeBody(g,x,y,i);
                 hit(g,car,l);
+                carBound=car.boundRadius(); carSpeed=car.speed();
                 if(l.broken || l.uprooted) loose_.push_back(std::move(l));
             }
         }
