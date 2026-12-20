@@ -182,7 +182,7 @@ void Player::climbOut(Collision* col) {
 
 // CCollision::GetSphereCollision (flags 0xF00) at rest: any box, cylinder or mesh triangle overlapping the sphere
 bool Player::sphereBlocked(Collision* col, const int32_t c[3], int32_t r) {
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     col->candidates(c, r, false, cand);
     int32_t contact[3], n[3], depth;
     for (const Collision::Box* b : cand.boxes) if (Collision::sphereVBox(c, r, *b, contact, n, depth)) return true;
@@ -701,7 +701,7 @@ void Player::constrainByCollision(Collision* col, int32_t moveLen, bool& walkabl
     int32_t C[3] = {pos[0], pos[1], pos[2] + rS};   // sphere centre
     int32_t Rq = (int32_t)(((int64_t)kRadius * 0xB33 + (int64_t)moveLen * 0x4000) >> 12) + 0x1828;
     int32_t vz0 = vel[2];
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     col->candidates(C, Rq, vz0 != 0, cand);
     for (const Collision::Box& b : obstacles) {   // (the world entity iterator: at most 32, within reach)
         if (cand.boxes.size() >= 0x40) break;

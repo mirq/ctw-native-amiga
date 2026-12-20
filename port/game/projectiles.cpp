@@ -58,7 +58,7 @@ bool sphereStatics(Collision& col, const int32_t a[3], const int32_t b[3], int32
                    int32_t contact[3], int32_t n[3], bool& water) {
     const int64_t mx = b[0] - a[0], my = b[1] - a[1], mz = b[2] - a[2];
     const int32_t R = (int32_t)std::sqrt((double)(mx * mx + my * my + mz * mz)) + r;
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     col.candidates(a, R, true, cand);
     int32_t best = 0x7fffffff;
     const Collision::Box* bestBox = nullptr;

@@ -823,7 +823,7 @@ bool Game::doorClear(const Vehicle& c, int seat) {
     c.seatOffset(seat, local);
     local[2] = 0x1428;
     c.localToWorld(local, p);
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     collision.candidates(p, 0x1400, false, cand);
     for (const Collision::Box* b : cand.boxes)
         if (Collision::sphereVBox(p, 0x1400, *b, contact, n, depth)) return false;

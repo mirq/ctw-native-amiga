@@ -61,8 +61,7 @@ void Collision::finishTriangle(Tri& t, const std::vector<int32_t>& V) {
 const Collision::Cell* Collision::cell(int cx, int cy) {
     if (cx < 0 || cy < 0 || cy >= 100) return nullptr;
     int key = cx * 100 + cy;
-    auto it = cells_.find(key);
-    if (it != cells_.end()) return it->second->loaded ? it->second.get() : nullptr;
+    if (const Cell* known = cells_.find(key)) return known->loaded ? known : nullptr;
     auto c = std::make_unique<Cell>();
     Cell& C = *c;
     cells_[key] = std::move(c);

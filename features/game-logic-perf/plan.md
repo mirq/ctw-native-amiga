@@ -100,6 +100,44 @@ Engine and game code, PC included: same behaviour, less work.
   each needs marks inside before anything is changed.
 - The catch-up cap: unchanged; any change to it changes game speed and needs the user's agreement.
 
+## Step 2: the collision lookups every system shares
+
+PC gprof (pgbuild in the scratchpad, `--newgame --frames 40000`, the same KEN_A01 drowning as the A4000 run):
+`Collision::candidates` is the top function (13.5 %), `Collision::cell` the third (7.4 M calls, 185 a tick),
+and both sit under peds.update, player advance, the camera, vehicle integration and local area: the A4000's
+largest logic sections. No 68060-trapped instructions in the build (checked: no 64-bit mul/div, no FPSP ops).
+
+1. `Collision::cell`: `cells_` (a `std::map`, a log2(N) walk that grows with the session) becomes a flat
+   140 x 100 table of `unique_ptr<Cell>` (keys cx * 100 + cy; cx < 140 is the map's width, larger keys go to
+   an overflow map). A small wrapper keeps the map's interface the tests use (`[]`, `at`, `erase`, `clear`,
+   `find`/`end`), so the table is the storage itself and cannot go stale.
+2. `candidates(..., physicalProps = false)` (vehicles, rigid bodies): `separate` loops over every prop of the
+   cell for every box, cylinder and mesh (boxes x props per cell). Instead, once per cell per call, a bitmap
+   of the shape indices that belong to physical props (a reused member buffer) is filled from `propShapes`,
+   then each shape is one lookup. Same answer for any `propShapes` (the tests edit them directly).
+3. The eleven `Candidates cand;` locals become function statics: their vectors were reallocated on every
+   query (883 k reallocations in 40 k ticks); the rule is no per-frame heap allocation. No call site recurses
+   into itself while it holds its candidates.
+
+Candidate order, and so every result, is unchanged. Tests: the existing collision, peds, vehicle and
+regression tests; one new check that physicalProps=false drops exactly the physical prop's shapes when the
+cell has several props. Then one A4000 run.
+
+Step 2 measured (A4000, KEN_A01 drowning, 636 s; profiler on; before = step 1's 627 s run):
+
+| section (ms/frame, 7 ticks) | before | after |
+|---|---|---|
+| tick (all) | 128.1 | 115.3 |
+| collideCars, prop impacts | 21.9 | 19.4 |
+| death, camera | 19.5 | 17.8 |
+| player advance | 15.6 | 14.8 |
+| peds.update | 11.9 | 9.0 |
+| radio, local area | 7.0 | 5.1 |
+
+Gameplay 2.0-2.4 fps (unchanged within noise: render 282 ms/frame dominates). PC: same frames at 1500, 2200 and
+3000 ticks of `--newgame` before and after, and the same `--trace` log. The lookups were ~10 % of logic on the
+68060; the rest is the narrow-phase maths inside those sections.
+
 ## Review log
 
 - Plan review 1 (Claude Sonnet standing in for GLM/Sol): the 7-tick reasoning holds. Applied: no guard on the
@@ -111,3 +149,8 @@ Engine and game code, PC included: same behaviour, less work.
   must seed `doorProps_` too (done in the one fixture that does).
 - Code review 1 (profiler): applied the lap before the early return after leaving a car and the mark before the
   first frame; the swap lap renamed to say the report is in it.
+- Plan review 3 (Sonnet, step 2): no blockers. Applied: `cachedCells()` needs the table's size (a counting
+  `size()`), the bitmap clamps to the vector sizes and never adds first + count, a test with several props and
+  a range past the end that checks the order.
+- Code review 3 (Sonnet, step 2): no blockers or majors; candidates() does not nest, no static Candidates site
+  re-enters. Minor left: the bitmap is refilled for cells without prop shapes.

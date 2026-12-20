@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 class Collision {
@@ -164,8 +165,38 @@ private:
     const Cell* cell(int cx, int cy);
     Cell* mutableCell(int cx, int cy) { return const_cast<Cell*>(cell(cx, cy)); }
 
+    // The cells by key cx * 100 + cy: a flat table for the map's 140 x 100 cells (a std::map walk per lookup
+    // cost ~185 lookups a tick on the A4000, features/game-logic-perf), other keys in a map. The subset of
+    // std::map's interface the code and tests use; a null entry is an absent key.
+    struct CellTable {
+        static constexpr int kFlat = 140 * 100;
+        std::vector<std::unique_ptr<Cell>> flat = std::vector<std::unique_ptr<Cell>>(kFlat);
+        std::map<int, std::unique_ptr<Cell>> other;
+        std::unique_ptr<Cell>& operator[](int key) { return key >= 0 && key < kFlat ? flat[(size_t)key] : other[key]; }
+        Cell* find(int key) const {
+            if (key >= 0 && key < kFlat) return flat[(size_t)key].get();
+            auto it = other.find(key);
+            return it != other.end() ? it->second.get() : nullptr;
+        }
+        const std::unique_ptr<Cell>& at(int key) const {
+            if (key >= 0 && key < kFlat && flat[(size_t)key]) return flat[(size_t)key];
+            return other.at(key);   // (throws std::out_of_range for an absent key, as std::map::at)
+        }
+        std::unique_ptr<Cell>& at(int key) { return const_cast<std::unique_ptr<Cell>&>(std::as_const(*this).at(key)); }
+        void erase(int key) { if (key >= 0 && key < kFlat) flat[(size_t)key].reset(); else other.erase(key); }
+        void clear() { for (auto& c : flat) c.reset(); other.clear(); }
+        size_t size() const {   // (tests only: a walk of the table)
+            size_t n = 0;
+            for (const auto& c : flat) n += c != nullptr;
+            for (const auto& c : other) n += c.second != nullptr;
+            return n;
+        }
+    };
+
     std::vector<uint8_t> world_;
-    std::map<int, std::unique_ptr<Cell>> cells_;
+    CellTable cells_;
+    // candidates(physicalProps = false): per shape index, whether it belongs to a physical prop (reused buffer)
+    std::vector<uint8_t> physicalShape_[3];
     std::map<int, std::vector<int>> doorProps_;   // cell key -> its kind-1 placements, for visitLoadedDoorProps
     const class PropLibrary* propLibrary_ = nullptr;
     std::map<uint32_t, RuntimeShapes> runtimeShapes_;

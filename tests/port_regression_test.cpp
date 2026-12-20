@@ -712,6 +712,19 @@ struct CollisionTestAccess {
         check(candidates.boxes.size()==70, "vehicle world queries omit only props handled by the physical contact pass");
         col.candidates(p,4096,false,candidates);
         check(candidates.boxes.size()==71, "pedestrian and camera queries still collide with unbroken movable props");
+        // several props: a static one, a physical one in the middle, one running past the end; order kept
+        auto& shapes = col.cells_[2020]->propShapes;
+        shapes.clear();
+        for (int i = 0; i < 71; ++i) boxes[(size_t)i].hz = 4096 + i;   // (tells the boxes apart)
+        Collision::Cell::PropShapes still; still.box0=0; still.boxes=10;
+        Collision::Cell::PropShapes middle; middle.box0=20; middle.boxes=5; middle.physical=true;
+        Collision::Cell::PropShapes tail; tail.box0=68; tail.boxes=10; tail.physical=true;
+        shapes = {still, middle, tail};
+        col.candidates(p,4096,false,candidates,false);
+        bool ordered = candidates.boxes.size()==71-5-3;
+        for (size_t i = 1; ordered && i < candidates.boxes.size(); ++i) ordered = candidates.boxes[i-1]->hz < candidates.boxes[i]->hz;
+        for (const Collision::Box* b : candidates.boxes) if ((b->hz >= 4096+20 && b->hz < 4096+25) || b->hz >= 4096+68) ordered = false;
+        check(ordered, "vehicle world queries drop exactly the physical props' shapes, in order");
     }
 };
 

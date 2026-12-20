@@ -1075,7 +1075,7 @@ void Vehicle::integrate(Collision* col) {   // cPhysicalIntegrator::Process for 
 }
 
 void Vehicle::simpleCollision(Collision* col) {   // cPhysicalIntegrator::SimpleCollision
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     int32_t R = speed() / 0x19 + (int32_t)(((int64_t)hy * 3) >> 1);
     col->candidates(pos, R, false, cand,false);
     int32_t frac = 0x1000;
@@ -1132,7 +1132,7 @@ void Vehicle::simpleCollision(Collision* col) {   // cPhysicalIntegrator::Simple
 }
 
 void Vehicle::fullCollision(Collision* col, bool) {   // cPhysicalIntegrator::FullCollision
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     int32_t R = speed() / 0x19 + (int32_t)(((int64_t)hy * 3) >> 1);
     col->candidates(pos, R, false, cand,false);
     int32_t frac = 0x1000;
@@ -1307,7 +1307,7 @@ void Vehicle::springImpact(const Rec& rc) {   // cPhysicalIntegrator::SpringImpa
 }
 
 void Vehicle::fullSprings(Collision* col) {   // cPhysicalIntegrator::FullSpringCollision
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     int32_t R = speed() / 0x19 + (int32_t)(((int64_t)hy * 3) >> 1);
     col->candidates(pos, R, false, cand,false);
     int32_t sp[6][4], vb[8][3];
@@ -1377,7 +1377,7 @@ void Vehicle::fullSprings(Collision* col) {   // cPhysicalIntegrator::FullSpring
 }
 
 void Vehicle::simpleSprings(Collision* col) {   // cPhysicalIntegrator::SimpleSpringCollision
-    Collision::Candidates cand;
+    static Collision::Candidates cand;   // reused: no heap allocation per query
     int32_t R = speed() / 0x19 + (int32_t)(((int64_t)hy * 3) >> 1);
     col->candidates(pos, R, false, cand,false);
     int32_t sp[6][4];

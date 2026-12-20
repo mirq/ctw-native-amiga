@@ -40,16 +40,20 @@ void Collision::candidates(const int32_t p[3], int32_t R, bool groundSlab, Candi
     for (int y = std::max(0, cy - ring); y <= std::min(99, cy + ring); ++y) {
         const Cell* C = cell(x, y);
         if (!C) continue;
-        auto separate = [&](size_t index, int type) {
-            if (physicalProps) return false;
+        // Shapes of physical props are left to the physical-to-physical pass: mark their indices once per cell
+        // (was a walk over every prop per shape; the marks cover any propShapes ranges the same way)
+        if (!physicalProps) {
+            const size_t sizes[3] = {C->boxes.size(), C->cyls.size(), C->meshes.size()};
+            for (int type = 0; type < 3; ++type) physicalShape_[type].assign(sizes[type], 0);
             for (const auto& ps : C->propShapes) {
                 if (!ps.physical) continue;
-                const size_t first = type == 0 ? ps.box0 : type == 1 ? ps.cyl0 : ps.mesh0;
-                const size_t count = type == 0 ? ps.boxes : type == 1 ? ps.cyls : ps.meshes;
-                if (index >= first && index-first < count) return true;
+                const size_t first[3] = {ps.box0, ps.cyl0, ps.mesh0}, count[3] = {ps.boxes, ps.cyls, ps.meshes};
+                for (int type = 0; type < 3; ++type)
+                    for (size_t i = first[type]; i - first[type] < count[type] && i < sizes[type]; ++i)
+                        physicalShape_[type][i] = 1;
             }
-            return false;
-        };
+        }
+        auto separate = [&](size_t index, int type) { return !physicalProps && physicalShape_[type][index]; };
         for (const Box& b : C->boxes) {   // GenerateBoxCandidateList (63 + the slab)
             if (separate(&b-C->boxes.data(),0)) continue;
             int32_t dx = p[0] - b.cx, dy = p[1] - b.cy;
@@ -603,7 +607,7 @@ bool Collision::sweptSphereHitsBoxes(const int32_t a[3], const int32_t b[3], int
     // contact to the sphere centre at that moment.
     int64_t mx = b[0] - a[0], my = b[1] - a[1], mz = b[2] - a[2];
     int32_t R = (int32_t)isqrt(mx * mx + my * my + mz * mz) + r;
-    Candidates cand;
+    static Candidates cand;   // reused: no heap allocation per query
     candidates(a, R, true, cand);
     int32_t best = 0x7fffffff;
     for (const Box* box : cand.boxes) {
