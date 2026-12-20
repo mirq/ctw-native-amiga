@@ -15,6 +15,9 @@ int main() {
     FpsLabel(b, sizeof b, 30.f);    expect(b, " 30 fps  33.3 ms");
     FpsLabel(b, sizeof b, 14.6f);   expect(b, " 15 fps  68.5 ms");
     FpsLabel(b, sizeof b, 205.f);   expect(b, "205 fps   4.9 ms");
+    FpsLabel(b, sizeof b, 0.342f);  expect(b, "0.3 fps 2924.0 ms");   // under 10 fps: one decimal
+    FpsLabel(b, sizeof b, 9.94f);   expect(b, "9.9 fps 100.6 ms");
+    FpsLabel(b, sizeof b, 9.96f);   expect(b, " 10 fps 100.4 ms");
     FpsLabel(b, sizeof b, 0.f);     expect(b, "-- fps");
     FpsLabel(b, sizeof b, -3.f);    expect(b, "-- fps");
     char tiny[4];

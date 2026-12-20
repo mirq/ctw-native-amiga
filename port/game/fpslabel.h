@@ -10,8 +10,10 @@
 #define CTW_SHOW_FPS 0
 #endif
 
-// "31 fps  32.3 ms", or "-- fps" before the first measurement. Fixed field widths keep the box from jumping.
+// "31 fps  32.3 ms", "0.3 fps" with one decimal under 10 fps (a slow machine reads "0" otherwise), or "-- fps" before
+// the first measurement. Fixed field widths keep the box from jumping.
 inline int FpsLabel(char* out, size_t size, float fps) {
     if (!(fps > 0.f)) return snprintf(out, size, "-- fps");
+    if (fps < 9.95f) return snprintf(out, size, "%3.1f fps %5.1f ms", fps, 1000.f / fps);
     return snprintf(out, size, "%3.0f fps %5.1f ms", fps, 1000.f / fps);
 }
