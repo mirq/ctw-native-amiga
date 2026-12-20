@@ -48,6 +48,9 @@ void GlMiniGL_SetEvergreenHints(bool on);   // gl_minigl_emul.cpp: Evergreen's r
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);   // gl_minigl_emul.cpp
 void GlMiniGL_SiteStats(FILE* out, double now);   // gl_minigl_emul.cpp
 void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts);   // gl_minigl_emul.cpp
+void GlMiniGL_SetGpuLighting(bool on);                             // gl_minigl_emul.cpp
+bool GlMiniGL_GpuLighting();
+void GlMiniGL_GpuLitStats(unsigned long* drawn, unsigned long* dropped, unsigned long why[4]);
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw,
                         unsigned long* batched);   // gl_minigl_emul.cpp
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);   // gl_minigl_emul.cpp
@@ -257,6 +260,9 @@ bool Host_Init(const char* title, int w, int h) {
         bool resident = hints;
         if (const char* e = envOrNull("CTW_RESIDENT")) resident = strcmp(e, "0") != 0;
         Model_SetResident(resident);
+        // lit array draws lit in the vertex shader when the library offers it. CTW_GPULIGHT=0: on the CPU.
+        if (const char* e = envOrNull("CTW_GPULIGHT")) GlMiniGL_SetGpuLighting(strcmp(e, "0") != 0);
+        printf("Host_Init: GL lighting of array draws %s\n", GlMiniGL_GpuLighting() ? "in the vertex shader" : "on the CPU");
         WorldRenderer_SetWaterCulling(resident);
     }
 
@@ -427,7 +433,11 @@ void OS_ScreenSwapBuffers() {
             double litS = 0;
             unsigned long litV = 0;
             GlMiniGL_LitSeconds(&litS, &litV);
-            std::fprintf(stderr, "[%.0f s] CPU lighting in glDrawArrays: %.1f s, %lu vertices\n", now, litS, litV);
+            unsigned long gpuD = 0, gpuX = 0, why[4];
+            GlMiniGL_GpuLitStats(&gpuD, &gpuX, why);
+            std::fprintf(stderr, "[%.0f s] CPU lighting in glDrawArrays: %.1f s, %lu vertices; lit in the vertex "
+                         "shader: %lu draws (%lu refused, lit on the CPU); left on the CPU: mode %lu, normals %lu, "
+                         "lights %lu, modelview %lu\n", now, litS, litV, gpuD, gpuX, why[0], why[1], why[2], why[3]);
         }
         std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
                      "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,

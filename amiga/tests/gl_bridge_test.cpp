@@ -1216,6 +1216,103 @@ void testEvergreenHints() {
 // Lit colours kept per buffer range: the same lighting is not computed again, a turned camera (rotation of the
 // modelview, the light set in the same frame) keeps them, new light colours or new buffer data light again, and the
 // kept colours equal what lighting every draw gives.
+// Lighting in the vertex shader (features/gpu-vertex-work step 1): the light goes to the driver as K, A, D; MiniGL's
+// lighting is off and no colour array is sent. A refused draw, non-unit normals under GL_NORMALIZE, a fan, or the
+// switch off: the CPU path (a colour array).
+void testGpuLighting() {
+    fresh();
+    GlMiniGL_SetCpuLighting(true);
+    fk.objOffered = 1;
+    GlMiniGL_SetEvergreenHints(true);
+    CHECK(GlMiniGL_GpuLighting());
+    static float vb[12 * 6], vb2[12 * 6];
+    for (int i = 0; i < 12; ++i) {
+        float* v = vb + i * 6;
+        v[0] = (float)i; v[1] = 0; v[2] = -5;
+        v[3] = i & 1 ? 1.0f : 0.0f; v[4] = 0; v[5] = i & 1 ? 0.0f : 1.0f;
+        float* w = vb2 + i * 6;
+        for (int k = 0; k < 6; ++k) w[k] = k < 3 ? v[k] : 2.0f * v[k];   // normals of length 2
+    }
+    GLuint b[2] = {0, 0};
+    glGenBuffers(2, b);
+    glBindBuffer(GL_ARRAY_BUFFER, b[1]);
+    glBufferData(GL_ARRAY_BUFFER, sizeof vb2, vb2, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    glBufferData(GL_ARRAY_BUFFER, sizeof vb, vb, GL_STATIC_DRAW);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 24, (void*)0);
+    glNormalPointer(GL_FLOAT, 24, (void*)12);
+    const float dif[4] = {0.6f, 0.6f, 0.6f, 1}, amb[4] = {0.1f, 0.1f, 0.1f, 1}, sun[4] = {0, 0, 1, 0};
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb);
+    glLightfv(GL_LIGHT0, GL_POSITION, sun);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_LIGHTING);
+    glColor4f(1, 1, 1, 1);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    const FkEvent* d = lastDraw();
+    CHECK(d && d->c == 12 && d->f[0] == 0.0f && d->f[1] == 0.0f);   // MiniGL's lighting off, no colour array
+    CHECK(fk.objOnAtDraw && !fk.objOn && fk.normalArrayAtDraw);     // on for the draw only, normals kept
+    // no colour material: ca 0.2, cd 0.8 (GL's defaults). K = +z; A = 0.1 * 0.2; D = 0.6 * 0.8; alpha 1
+    const float* o = fk.objAtDraw;
+    CHECK(near(o[0], 0) && near(o[1], 0) && near(o[2], 1) && o[3] == 0);
+    CHECK(near(o[4], 0.02f) && near(o[5], 0.02f) && near(o[6], 0.02f) && near(o[7], 1));
+    CHECK(near(o[8], 0.48f) && near(o[9], 0.48f) && near(o[10], 0.48f) && o[11] == 0);
+    // refused by the driver: lit on the CPU instead (a colour array), once
+    fk.objRefuseNext = 1;
+    fk_n = 0;
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    d = lastDraw();
+    int draws = 0;
+    for (int i = 0; i < fk_n; ++i) draws += fk_log[i].op == FK_DRAW;
+    CHECK2(draws == 1 && d && d->f[1] == 1.0f && !fk.objOnAtDraw, draws, d ? (long)d->f[1] : -1);
+    // GL_NORMALIZE (normals of length 2): the shader, asked to normalise (K.w = 1); K itself as for unit normals
+    glEnable(GL_NORMALIZE);
+    glBindBuffer(GL_ARRAY_BUFFER, b[1]);
+    glVertexPointer(3, GL_FLOAT, 24, (void*)0);
+    glNormalPointer(GL_FLOAT, 24, (void*)12);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(fk.objOnAtDraw && fk.objAtDraw[3] == 1.0f && near(fk.objAtDraw[2], 1));
+    glDisable(GL_NORMALIZE);
+    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    glVertexPointer(3, GL_FLOAT, 24, (void*)0);
+    glNormalPointer(GL_FLOAT, 24, (void*)12);
+    // past MiniGL's 4096 vertices: one shader draw per whole-triangle chunk
+    {
+        static float big[4200 * 6];
+        for (int i = 0; i < 4200; ++i) { big[i * 6 + 5] = 1.0f; big[i * 6] = (float)(i % 7); }
+        GLuint bb = 0;
+        glGenBuffers(1, &bb);
+        glBindBuffer(GL_ARRAY_BUFFER, bb);
+        glBufferData(GL_ARRAY_BUFFER, sizeof big, big, GL_STATIC_DRAW);
+        glVertexPointer(3, GL_FLOAT, 24, (void*)0);
+        glNormalPointer(GL_FLOAT, 24, (void*)12);
+        fk_n = 0;
+        glDrawArrays(GL_TRIANGLES, 0, 4200);
+        int n = 0, sum = 0;
+        for (int i = 0; i < fk_n; ++i)
+            if (fk_log[i].op == FK_DRAW) { ++n; sum += (int)fk_log[i].c; }
+        CHECK2(n == 2 && sum == 4200 && fk.objOnAtDraw, n, sum);
+        glDeleteBuffers(1, &bb);
+        glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+        glVertexPointer(3, GL_FLOAT, 24, (void*)0);
+        glNormalPointer(GL_FLOAT, 24, (void*)12);
+    }
+    // a fan (drawn in chunks through glArrayElement past 4096): the CPU
+    glDrawArrays(GL_TRIANGLE_FAN, 0, 12);
+    CHECK(!fk.objOnAtDraw);
+    // switched off (CTW_GPULIGHT=0)
+    GlMiniGL_SetGpuLighting(false);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(!fk.objOnAtDraw && !GlMiniGL_GpuLighting());
+    // an older library (no answer to the query): never offered
+    fresh();
+    GlMiniGL_SetEvergreenHints(true);
+    CHECK(!GlMiniGL_GpuLighting());
+    glDeleteBuffers(2, b);
+}
+
 void testLitCache() {
     fresh();
     GlMiniGL_SetCpuLighting(true);
@@ -1419,6 +1516,7 @@ int main() {
     testEvergreenHints();
     testLitCache();
     testImmediateBatch();
+    testGpuLighting();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -274,3 +274,100 @@ Code review 2 (water culling, Claude Sonnet): no blockers, no majors.
 - The clip test: exact, so conservative.
 - Minors applied: the test comment; the includes in host_amiga.cpp.
 - Minor not applied: the P x V product inline in renderWater has no test of its own.
+
+## Step 1, revised (2026-12-20): object-space lighting in the vertex shader
+
+The measurements change step 1's design:
+- the game lights with one directional light;
+- the bridge already computes, per draw, the light direction in object space, K = M^T L (litKey), with the
+  normalisation scale folded in;
+- the bridge also computes the colour terms.
+
+So the shader needs neither the normal matrix nor GL's lighting header. Per vertex:
+
+    rgb   = clamp(A + max(n . K, 0) * D)       A = scene ambient x ca + light ambient x ca, D = light diffuse x cd
+    alpha = clamp(cd alpha)
+
+This is litVertexK's arithmetic without its per-vertex 1/|n|. The bridge uses this path only for ranges whose
+normals are unit length within 1e-3: it checks each range once, when the range is first lit, and keeps the result.
+
+**Driver (Evergreen_MiniGL, ctw-dynamic-colors):**
+- **The hint.** `glHint(EG_HINT_OBJECT_LIGHT 0x52474c06, (GLenum)(const float*)p)` takes 12 floats: K.xyz 0,
+  A.rgb alpha, D.rgb 0. The values are copied at the call. `glHint(.., 0)` turns it off.
+- **EgArraysDraw.** While the hint is on, it accepts a float3 normal array, with lighting off in MiniGL. It emits
+  `EG_EXEC_ARRAYS_LIT` 0x44: the HW-TCL header, then the 16 descriptors, then the normal's gpu and stride, then
+  the 12 constants (30 descriptor dwords).
+  - An interleaved normal is read from buffer 0 at its offset (`EGA_OFFSETS` bits 24-31); a separate one from
+    vertex buffer 4.
+  - Lit records never use the TEXONLY/TEXW short forms, and they are not taken by the emitter's fast path (full
+    state each draw, for now).
+- **The emitter.** `VS_OBJLIGHT`: the colour fetch is replaced by the normal fetch (w = 0) and these ALU groups,
+  one instruction per group (the pixel shader's pattern, kcache constants c4..c6):
+  1. one DOT4 (n, c4);
+  2. MAX with c6.w (= 0);
+  3. three MULADDs with clamp;
+  4. one MOV with clamp for alpha.
+  The ALU count and the vertex-clause address follow the key. The VS constant buffer holds 28 dwords (MVP, K, A,
+  D), still one 256-byte block under kcache LOCK_1.
+- **A refused draw.** If EgArraysDraw refuses a draw while the hint is on, the old path must not draw it: its colours
+  would be the current colour. The draw is dropped and counted. `glGetIntegerv(EG_QUERY_OBJLIGHT_DROPPED
+  0x52474c07)` returns the count and resets it.
+
+**Bridge:** when the driver accepts the hint at start-up (checked once with a probe hint and glGetError), a lit
+glDrawArrays with a float normal array, one light (or none) and an orthonormal-times-scale modelview goes like this:
+1. it sends the hint with A, D and K, and keeps MiniGL's lighting off and the normal array on;
+2. it draws;
+3. it turns the hint off and reads the dropped count;
+4. if the draw was dropped, it draws again through today's CPU lighting (litArrays).
+
+The lit-colour cache is not touched on this path.
+
+**Tests:**
+- **gl_bridge_test (fake driver).** The fake answers the hint and the query. A lit draw reaches it with no colour
+  array, the normal array on, and A, D, K as computed by the same formula as litVertexK. A dropped draw is drawn
+  again with CPU colours. Non-unit normals stay on the CPU path.
+- **A4000.** drawbench `DB_LIGHT=1`: the lit cost per vertex should approach the unlit one. Then the gameplay 10 s
+  line: "CPU lighting in glDrawArrays" should fall toward 0, plus a screenshot.
+
+### Step 1 measured (A4000, 2026-12-20)
+
+drawbench, 15 x 3000 lit vertices: 0.24-0.34 us per vertex in the vertex shader, against 1.11 us lit on the CPU with
+the colours kept and 0.14 us unlit.
+
+In the game, kena01, audio off:
+
+| window | before step 1 | lighting in the vertex shader |
+|---|---|---|
+| city cutscene | 2.73-2.98 fps | **3.3-3.58 fps** |
+| gameplay | 0.8-1.0 fps | **1.5-1.9 fps** |
+| CPU lighting in glDrawArrays (gameplay, per 10 s) | 3.2-5.1 s | 0 (a few windows 0.1-0.9 s: modelviews that are not a rotation times a scale) |
+
+No draw was refused. The pictures match the CPU-lit runs.
+
+A gameplay frame is now ~565 ms. The GL bridge takes ~190 ms of it: glDrawArrays ~110 ms for 73 draws, each lit
+draw going through the emitter's full path, and glBegin ~72 ms. The rest is the game's own work.
+
+Design changes made during implementation:
+- The world's normals are not unit length (int16 / 32767, which is why the game sets GL_NORMALIZE), so the shader
+  normalises (DOT4, RECIPSQRT_CLAMPED in the transcendental slot, MUL) when K.w is set. The planned unit check is
+  gone.
+- Draws over 4096 vertices (lists and quads) are sent in chunks. A refused chunk is lit on the CPU.
+- The bridge counts the lit draws it leaves on the CPU, by reason, in the 10 s report.
+
+Plan review 3 (Claude Sonnet) found 7 majors. All were applied:
+- the fast path is skipped after a lit record, and `egRecValid` is reset;
+- the constants shadow holds 28 dwords;
+- a normal is never in a separate buffer when the draw uses the interleaved window;
+- a lit draw with a colour array is refused;
+- the MUL then ADD split: one kcache operand per instruction;
+- drops are counted in glDrawElements too;
+- chunks are counted per draw.
+
+Code review 3 (Claude Sonnet) found no blockers. Minors applied:
+- the alpha MOV's unused second operand is a GPR;
+- the bridge leaves lit draws with a colour array on the CPU;
+- comments added.
+
+Noted:
+- A batch the emitter fails (shader cache or constant stream full) is lost as a whole, as for any record.
+- 64 consecutive refusals turn the path off until the host turns it on again.

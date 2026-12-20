@@ -126,6 +126,10 @@ fake in amiga/tests/gl_bridge_fake.c enforces them in `make test`.
     (`port/src/gfx/modelgpu.cpp`, `CTW_RESIDENT=0` to turn off). They stay resident in VRAM under the Evergreen
     static hint.
   - water tiles wholly outside the view are not sent (`WorldRenderer_SetWaterCulling`).
+  - lit glDrawArrays (one directional light, float normal array, a modelview that is a rotation times a scale) are
+    lit in the vertex shader. The minigl68k of Evergreen_MiniGL `ctw-dynamic-colors` since 2026-12-20 offers it:
+    `EG_HINT_OBJECT_LIGHT`, probed at start. Without it, or with `CTW_GPULIGHT=0`, the bridge lights on the CPU as
+    before. The 10 s log shows the CPU lighting time and the lit draws left on the CPU, by reason.
   - inside a batched Begin/End block, glColor/glTexCoord/glNormal stay in the bridge; MiniGL gets the last values at
     glEnd.
   - every 10 s the log names the 8 glBegin call sites that cost most (`glBegin site w_Begin+N`). Resolve N with

@@ -30,6 +30,10 @@ void GlMiniGL_SetTextureCap(int texels);
 // Evergreen minigl68k's array hints: buffer-object draws resident in VRAM, colours streamed, normal arrays off
 // while MiniGL's lighting is (host_amiga turns it on with the Evergreen library).
 void GlMiniGL_SetEvergreenHints(bool on);
+// Lit array draws lit in the vertex shader when the library offers it (probed by GlMiniGL_SetEvergreenHints);
+// false keeps them on the CPU (CTW_GPULIGHT=0). GlMiniGL_GpuLighting: whether it is in use.
+void GlMiniGL_SetGpuLighting(bool on);
+bool GlMiniGL_GpuLighting();
 // Seconds in texture uploads, buffer uploads, glDrawArrays and glBegin..glEnd since the last call.
 // imDraw: the part of glBegin..End in the batched draws; batched: blocks drawn as one array.
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw, unsigned long* batched);
@@ -73,6 +77,11 @@ enum {
     // Evergreen minigl68k's array hints (r200_egarrays.c): under the static one an array span is copied into VRAM
     // once, keyed by its address; GL_FASTEST forgets every key. Dynamic colours (CTW's addition) stay streamed.
     kEgHintStaticArrays = 0x52474c01,
+    // Lighting in the vertex shader (features/gpu-vertex-work step 1): glHint(kEgHintObjectLight, (GLenum)p), p 12
+    // floats K.xyz 0, A.rgba, D.rgb 0 (0 turns it off); a lit draw the driver refuses meanwhile is dropped and
+    // counted, glGetIntegerv(kEgQueryObjLightDropped) answers the count since the last query.
+    kEgHintObjectLight = 0x52474c06,
+    kEgQueryObjLightDropped = 0x52474c07,
     kEgHintDynamicColors = 0x52474c05,              // MGL_UBYTE_ARGB: colour array of A R G B bytes
     kMglUnsignedShort565 = 0x701A,       // MGL_UNSIGNED_SHORT_5_6_5: R5 G6 B5
     kMglUnsignedShortArgb4444 = 0x701B,  // MGL_UNSIGNED_SHORT_4_4_4_4: A4 R4 G4 B4 (r200_texture.c ConvertPixel),

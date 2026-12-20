@@ -811,6 +811,68 @@ unsigned long g_litReused = 0, g_litRelit = 0;   // ranges served from the cache
 
 // A lit glDrawArrays: the lit colours of [first, first + count) as a colour array, MiniGL's lighting off for the draw.
 // False when the draw is not lit here (the caller draws as usual).
+// Lighting in the vertex shader (features/gpu-vertex-work step 1). The driver computes, per vertex,
+// rgb = clamp(A + max(n . K, 0) * D), alpha = clamp(cd alpha): litVertexK for one light, with its 1 / |n| under
+// GL_NORMALIZE (K.w = 1 asks for it).
+bool egDrawBegin(bool lit);   // below, with the Evergreen hints
+extern bool g_colorArrayOn;   // below, with the client states
+bool g_gpuLitOffered = false;   // the library answered the probe
+bool g_gpuLit = false;          // in use
+unsigned g_gpuLitDropRun = 0;   // consecutive drops: the driver refuses everything (MGLEgArrays=0 ...)
+unsigned long g_gpuLitDraws = 0, g_gpuLitDrops = 0;
+// lit draws left on the CPU, by reason: mode, no float normal array, lights or two-sided, modelview not a rotation
+unsigned long g_gpuLitWhy[4] = {0, 0, 0, 0};
+
+// A lit draw drawn on the CPU path (litArrays), as w_DrawArrays does.
+void cpuLitDraw(GLenum mode, GLint first, GLsizei count);
+
+// A lit glDrawArrays drawn with the light in the vertex shader; false when it is not (the caller lights on the CPU).
+bool gpuLitDraw(GLenum mode, GLint first, GLsizei count) {
+    if (!g_gpuLit || first < 0 || count <= 0) return false;
+    if (!r.IsEnabled(GL_LIGHTING)) return false;   // not lit at all
+    if (mode != GL_TRIANGLES && mode != GL_TRIANGLE_STRIP && mode != GL_QUADS) { ++g_gpuLitWhy[0]; return false; }
+    if (mode == GL_TRIANGLE_STRIP && count > kMglMaxVertices) { ++g_gpuLitWhy[0]; return false; }
+    const float* np = (const float*)arrayPointer(g_nArr);
+    if (!g_lit.normalArray || !np || g_nArr.type != GL_FLOAT || g_colorArrayOn) { ++g_gpuLitWhy[1]; return false; }
+    if (!litPrepare() || g_lit.count > 1) { ++g_gpuLitWhy[2]; return false; }
+    float key[kLitKey], K[kLights][3];
+    if (!litKey(g.color, key, K)) { ++g_gpuLitWhy[3]; return false; }
+    const float* ca;
+    const float* cd;
+    litMaterial(g.color, ca, cd);
+    float p[12];
+    for (int k = 0; k < 3; ++k) {
+        p[k] = g_lit.count ? K[0][k] : 0.0f;
+        p[4 + k] = g_lit.sceneAmb[k] * ca[k] + (g_lit.count ? g_lit.la[0][k] * ca[k] : 0.0f);
+        p[8 + k] = g_lit.count ? g_lit.ld[0][k] * cd[k] : 0.0f;
+    }
+    p[3] = g_lit.normalize ? 1.0f : 0.0f;
+    p[7] = cd[3];
+    p[11] = 0.0f;
+    // one MiniGL draw per chunk (lists at whole primitives); a chunk the driver refuses is lit on the CPU
+    const GLsizei chunk = mode == GL_TRIANGLES ? kMglMaxVertices - 1 : kMglMaxVertices;
+    for (GLsizei s = 0; s < count; s += chunk) {
+        const GLsizei n = count - s < chunk ? count - s : chunk;
+        r.Disable(GL_LIGHTING);
+        egDrawBegin(true);   // the static hint as for any draw; the normal array stays on
+        g_mglx.Hint(kEgHintObjectLight, (GLenum)(uintptr_t)p);
+        r.DrawArrays(mode, first + s, n);
+        g_mglx.Hint(kEgHintObjectLight, 0);
+        GLint dropped = 0;
+        r.GetIntegerv(kEgQueryObjLightDropped, &dropped);
+        r.Enable(GL_LIGHTING);
+        if (dropped) {
+            ++g_gpuLitDrops;
+            if (++g_gpuLitDropRun >= 64) g_gpuLit = false;   // refused every time: stop asking
+            cpuLitDraw(mode, first + s, n);
+        } else {
+            g_gpuLitDropRun = 0;
+            ++g_gpuLitDraws;
+        }
+    }
+    return true;
+}
+
 bool litArrays(GLint first, GLsizei count) {
     if (first < 0 || count <= 0) return false;
     const float* np = (const float*)arrayPointer(g_nArr);
@@ -904,18 +966,21 @@ void GLAD_API_PTR w_LightModelfv(GLenum pname, const GLfloat* p) {
     if (pname == GL_LIGHT_MODEL_AMBIENT) std::memcpy(g_lit.sceneAmb, p, sizeof g_lit.sceneAmb);
     else if (pname == GL_LIGHT_MODEL_TWO_SIDE) g_lit.twoSide = p[0] != 0.0f;
 }
+bool g_colorArrayOn = false;   // GL_COLOR_ARRAY as the game set it (lit draws in the shader take none)
 bool g_texArrayOn = false;   // GL_TEXTURE_COORD_ARRAY (unit 0; the game uses no other client unit)
 bool g_vertArrayOn = false;  // GL_VERTEX_ARRAY
 
 void GLAD_API_PTR w_EnableClientState(GLenum a) {
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = true;
     if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = true;
+    if (a == GL_COLOR_ARRAY) g_colorArrayOn = true;
     if (a == GL_VERTEX_ARRAY) g_vertArrayOn = true;
     r.EnableClientState(a);
 }
 void GLAD_API_PTR w_DisableClientState(GLenum a) {
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = false;
     if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = false;
+    if (a == GL_COLOR_ARRAY) g_colorArrayOn = false;
     if (a == GL_VERTEX_ARRAY) g_vertArrayOn = false;
     r.DisableClientState(a);
 }
@@ -1019,6 +1084,11 @@ void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
     if (cullDraw(mode, first, count)) return;
     ++g_drawCalls;
     g_drawVerts += count > 0 ? (unsigned long)count : 0;
+    if (gpuLitDraw(mode, first, count)) return;
+    cpuLitDraw(mode, first, count);
+}
+
+void cpuLitDraw(GLenum mode, GLint first, GLsizei count) {
     const bool lit = litArrays(first, count);
     const bool normalsOff = egDrawBegin(lit);
     drawArraysSplit(mode, first, count);
@@ -1767,6 +1837,23 @@ void GlMiniGL_SetEvergreenHints(bool on) {
     g_egHints = on;
     g_egStaticOn = false;
     if (on) g_mglx.Hint(kEgHintDynamicColors, GL_NICEST);   // the CPU-lit colours are rewritten every draw
+    // the probe: an older library leaves an unknown glGetIntegerv name's output untouched
+    g_gpuLitOffered = false;
+    if (on) {
+        GLint dropped = -1;
+        r.GetIntegerv(kEgQueryObjLightDropped, &dropped);
+        g_gpuLitOffered = dropped >= 0;
+    }
+    g_gpuLit = g_gpuLitOffered;
+    g_gpuLitDropRun = 0;
+}
+void GlMiniGL_SetGpuLighting(bool on) { g_gpuLit = on && g_gpuLitOffered; g_gpuLitDropRun = 0; }
+bool GlMiniGL_GpuLighting() { return g_gpuLit; }
+void GlMiniGL_GpuLitStats(unsigned long* drawn, unsigned long* dropped, unsigned long why[4]) {
+    *drawn = g_gpuLitDraws;
+    *dropped = g_gpuLitDrops;
+    g_gpuLitDraws = g_gpuLitDrops = 0;
+    for (int i = 0; i < 4; ++i) { why[i] = g_gpuLitWhy[i]; g_gpuLitWhy[i] = 0; }
 }
 void GlMiniGL_SiteStats(FILE* out, double now) {
     for (int k = 0; k < 8; ++k) {   // the 8 most expensive sites, as offsets from w_Begin (resolve with nm)

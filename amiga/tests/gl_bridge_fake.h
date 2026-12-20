@@ -56,6 +56,10 @@ typedef struct {
     int normalArrayAtDraw; /* ... at the last glDrawArrays */
     int hintCalls, staticArrays, dynamicColors, forgets, staticAtLastHint, staticAtDraw;   /* Evergreen hints */
     int lightfvCalls, lightModelfvCalls;
+    /* EG_HINT_OBJECT_LIGHT (lighting in the vertex shader): offered (answers the query), on, its 12 floats; at the
+     * last drawn draw; draws to refuse while on (dropped, counted for EG_QUERY_OBJLIGHT_DROPPED) */
+    int objOffered, objOn, objOnAtDraw, objRefuseNext, objDropped;
+    float obj[12], objAtDraw[12];
 } FkState;
 extern FkState fk;
 

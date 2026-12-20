@@ -112,7 +112,14 @@ static void f_DrawArrays(GLcontext c, GLenum mode, GLint first, GLsizei count)
     (void)c;
     if (g_inside || first < 0 || count < 0 || count > FK_BACKEND_MAX_VERTICES) { fk_errors++; return; }
     FkEvent *e;
+    if (fk.objOn && fk.objRefuseNext > 0) {   /* the driver refused it: not drawn, counted */
+        fk.objRefuseNext--;
+        fk.objDropped++;
+        return;
+    }
     if (count > fk_maxDraw) fk_maxDraw = count;
+    fk.objOnAtDraw = fk.objOn;
+    memcpy(fk.objAtDraw, fk.obj, sizeof fk.obj);
     e = ev(FK_DRAW, (long)mode, first, count);
     e->f[0] = (float)fk.capOn[cap_slot(GL_LIGHTING)];
     e->f[1] = (float)fk.colorArray;
@@ -234,6 +241,10 @@ static void f_Hint(GLcontext c, GLenum t, GLenum m)
     if (t == 0x52474c01UL) fk.staticArrays = m == GL_NICEST;   /* Evergreen's static array hint */
     if (t == 0x52474c01UL && m == GL_FASTEST) fk.forgets++;
     if (t == 0x52474c05UL) fk.dynamicColors = m == GL_NICEST;
+    if (t == 0x52474c06UL && fk.objOffered) {   /* EG_HINT_OBJECT_LIGHT: m is a pointer (32-bit under vamos) */
+        fk.objOn = m != 0;
+        if (m) memcpy(fk.obj, (const void *)(unsigned long)m, sizeof fk.obj);
+    }
     fk.staticAtLastHint = fk.staticArrays;
 }
 static void f_PixelStorei(GLcontext c, GLenum p, GLint v)
@@ -279,6 +290,9 @@ static void f_GetIntegerv(GLcontext c, GLenum pname, GLint *out)
     /* the backend answers GL_VIEWPORT through glGetFloatv only: glGetIntegerv raises GL_INVALID_ENUM */
     if (pname == GL_VIEWPORT) { fk_errors++; out[0] = out[1] = out[2] = out[3] = 0; }
     else if (pname == GL_UNPACK_ALIGNMENT) *out = fk.unpackAlign;
+    else if (pname == 0x52474c07UL) {   /* EG_QUERY_OBJLIGHT_DROPPED: an older library leaves *out untouched */
+        if (fk.objOffered) { *out = fk.objDropped; fk.objDropped = 0; }
+    }
     else *out = 0;
 }
 static void f_GetFloatv(GLcontext c, GLenum pname, GLfloat *out)
