@@ -16,10 +16,12 @@
 // Not ported: joystick / CD32 pad (lowlevel.library ReadJoyPort -> HostInput_SetPad). TODO, a second step.
 #include "gfx/modelgpu.h"
 #include "world/worldrenderer.h"
+#include "os/prof.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <exec/types.h>
 #include <dos/dos.h>
 #include <exec/memory.h>
@@ -265,6 +267,14 @@ bool Host_Init(const char* title, int w, int h) {
         printf("Host_Init: GL lighting of array draws %s\n", GlMiniGL_GpuLighting() ? "in the vertex shader" : "on the CPU");
         WorldRenderer_SetWaterCulling(resident);
     }
+    // the game's frame sections (port/src/os/prof.h, features/game-logic-perf) in the 10 s report. CTW_PROF=0: off.
+    prof::g_on = true;
+    if (const char* e = envOrNull("CTW_PROF")) prof::g_on = strcmp(e, "0") != 0;
+    if (prof::g_on) {   // one mark's own cost: the report's sections each carry one per call
+        const double t0 = OS_TimeAccurate();
+        for (int i = 0; i < 1000; ++i) (void)OS_TimeAccurate();
+        printf("Host_Init: frame sections timed, %.1f us a clock read\n", (OS_TimeAccurate() - t0) * 1000.0);
+    }
 
     g_win = (struct Window*)mglGetInputWindowHandle();
     if (!g_win) g_win = (struct Window*)mglGetWindowHandle();
@@ -406,6 +416,26 @@ void Host_SetVSync(bool on) {
 unsigned OS_ScreenGetWidth() { return (unsigned)g_hostWidth; }
 unsigned OS_ScreenGetHeight() { return (unsigned)g_hostHeight; }
 static double g_swapTime = 0;   // seconds in mglSwitchDisplay (the 10 s report)
+// the game's frame sections, merged by name in prof.h: largest first, in ms per rendered frame, then cleared
+static void reportSections(double now, unsigned long frames) {
+    if (!prof::g_on || !frames) return;
+    int order[prof::kMax];
+    const int n = prof::g_count;
+    for (int i = 0; i < n; ++i) order[i] = i;
+    for (int i = 1; i < n; ++i)   // insertion sort, largest first (n is small)
+        for (int j = i; j > 0 && prof::g_sections[order[j]].sec > prof::g_sections[order[j - 1]].sec; --j)
+            std::swap(order[j], order[j - 1]);
+    for (int k = 0; k < n; ++k) {
+        prof::Section& sec = prof::g_sections[order[k]];
+        if (sec.calls)
+            std::fprintf(stderr, "[%.0f s] frame section %-48s %7.1f ms/frame %6.2f calls/frame\n", now, sec.name,
+                         sec.sec * 1000.0 / frames, (double)sec.calls / frames);
+        sec.sec = 0;
+        sec.calls = 0;
+    }
+    if (prof::g_overflow) std::fprintf(stderr, "[%.0f s] frame sections: %lu marks found the table full\n", now,
+                                       prof::g_overflow);
+}
 void OS_ScreenSwapBuffers() {
     const double s0 = OS_TimeAccurate();
     if (g_context) mglSwitchDisplay();
@@ -443,6 +473,7 @@ void OS_ScreenSwapBuffers() {
                      "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,
                      frames / (now - lastReport), calls / frames, verts / frames, blocks / frames, imVerts / frames,
                      reused, relit);
+        reportSections(now, frames);
         frames = 0;
         lastReport = now;
         nextReport = now + 10.0;

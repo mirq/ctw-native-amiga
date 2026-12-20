@@ -18,6 +18,7 @@
 #include "lightning.h"
 #include "plugins.h"
 #include "os/os.h"
+#include "os/prof.h"
 #include "audio/audio.h"
 #include "padinput.h"
 #include "os/pak.h"
@@ -342,10 +343,15 @@ void Game::updateCityEmitters() {   // cWorldSector::DataLoaded -> cCityEmitters
 }
 
 void Game::updateWorldObjects() {   // once per game frame, after the vehicles moved
+    PROF_LAP("world objects: (before)");
     traces.update();
+    PROF_LAP("world objects: traces");
     pickups.update(*this);
+    PROF_LAP("world objects: pickups");
     fires.process(*this);
+    PROF_LAP("world objects: fires");
     smokes.process(frame);
+    PROF_LAP("world objects: smokes");
     if (blood) {   // the general particle controller follows the player, like the rain
         int32_t at[3];
         focus(at);
@@ -356,13 +362,18 @@ void Game::updateWorldObjects() {   // once per game frame, after the vehicles m
         if (skidSmoke) skidSmoke->setPos(at);
     }
     updateCityEmitters();
+    PROF_LAP("world objects: city emitters");
     for (auto& kv : fountains)
         for (auto& f : kv.second) f->process(*this);
+    PROF_LAP("world objects: fountains");
     fireTruckCannon.step();
     propDynamics.update(*this);
+    PROF_LAP("world objects: prop dynamics");
     processSmokes();
+    PROF_LAP("world objects: processSmokes");
     for (auto& d : doors) d->process();   // script-door animation; generic prop lifecycle: see doors-port.md
     garages.process(*this);
+    PROF_LAP("world objects: doors, garages");
 }
 
 void Game::addBlood(const int32_t pos[3], int count) {
@@ -1563,14 +1574,23 @@ uint16_t Game::cameraYaw() const {   // the active camera's yaw (cBaseCam +0xE8)
 
 void Game::finishShortFrame() {
     updateView();
+    PROF_LAP("updateView");
     updateSectors();
+    PROF_LAP("updateSectors");
     updatePopulation();
+    PROF_LAP("updatePopulation");
     peds.spriteFades(*this);   // the frame's sprite fade counters, as the frame's drawing steps them
+    PROF_LAP("peds.spriteFades");
     updateWorldObjects();
+    PROF_LAP("world objects");
     TheParticles().update(frame, world.timeCycle().time(),playerCar >= 0 ? cars[playerCar].pos : player.pos);
+    PROF_LAP("particles, skidmarks");
     collectSectors();
+    PROF_LAP("far cars, sector GC");
     TheSound().update(*this);
+    PROF_LAP("sound");
     Plugins_Tick();
+    PROF_LAP("plugins");
 }
 
 void Game::updateDeath() {
@@ -1690,6 +1710,8 @@ void Game::processNavigationText() {
 }
 
 void Game::tick() {
+    PROF_SCOPE("tick (all)");
+    prof::mark();
     stepBlips();
     snapshotPoses();
     multiplayerWorld.advanceVehicles(*this, OS_TimeAccurate());
@@ -1698,6 +1720,7 @@ void Game::tick() {
     screenFade.tick();
     secondaryFade.tick();
     widescreen.update();   // cCamera::Update
+    PROF_LAP("tick: blips, poses, sequence, fades");
     safehouses.tick(*this);
     scriptSwaps.tick(*this);
     {   // HUDText::UpdateText: g_DynamicHud's UpdateAndLayout, with this frame's press (cTouchScreen) for the boxes
@@ -1742,6 +1765,7 @@ void Game::tick() {
     gameplayHud.process(*this);   // (this frame's HUD state, as the game left it last frame)
     gps.process(*this);           // cGame::Render: cGPS::Process
     for (auto& c : contrails) c->process(frame);
+    PROF_LAP("tick: safehouses, HUD text, touch, minigames, HUD");
     // cGame::Process: the frame counter counts, then cEventManager::Process delivers what was queued (the lists of
     // the events raised since the last frame, then the waits that are due) before the mission's own process runs
     gEventManager().frameCounter++;
@@ -1758,6 +1782,7 @@ void Game::tick() {
             actStructure.setOnMission(*this, false);   // (UnloadCurrentMission: the script released, +1 cleared)
         }
     }
+    PROF_LAP("tick: events, act structure, mission");
     // KEN_A02 contact marker. Not ported: cActStructure's cMissionLauncher / contact halos (see actstructure.*), so
     // the port places one marker: once KEN_A01 is passed and KEN_A02 is not, a blip sits at the safehouse marker and
     // walking onto it on foot starts KEN_A02 (the real game's contact halo for the dojo mission).
@@ -1778,6 +1803,7 @@ void Game::tick() {
     ++frame;
     muzzleFlashes.beginTick();
     localArea.update(*this);   // cPlayer::Think
+    PROF_LAP("tick: radio, local area");
     player.speedScale = speedScale;
     Plugins_BeginFrameInput();
     if (arrestingCop && !arrested_) {
@@ -1876,12 +1902,15 @@ void Game::tick() {
         tickTask(false, 0);
         Weapons_PlayerFrame(*this, false, 0);   // the weapon timers keep running in a vehicle
         weaponCycle = 0;
+        PROF_LAP("tick: input, player task, weapons");
         if (playerCar < 0) { // camera updates once after the exit task, as cPlayer::UpdateCamera does
             camera.update(player.pos, player.heading(), player.vel, &collision, cutscene);
             finishShortFrame();
             return;
         }
+        PROF_LAP("tick: input, player task, weapons");
         if (!multiplayerWorld.client()) traffic.update(*this);
+        PROF_LAP("traffic.update");
         {   // cWheeledVehicle::Act's car on its side and cVehicle::OnEnteringWater can signal a takedown
             const TakeDownSignal takeDowns(&Game::signalTakeDownHook, this);
             for (int i = 0; i < (int)cars.size(); ++i) if (multiplayerWorld.simulatesVehicle(*this, i)) {
@@ -1902,13 +1931,16 @@ void Game::tick() {
                 }
             }
         }
+        PROF_LAP("vehicles act");
         peds.update(*this);
+        PROF_LAP("peds.update");
         {
             const TakeDownSignal takeDowns(&Game::signalTakeDownHook, this);
             Vehicle::collideCars(cars, playerCar, frame);
             multiplayerWorld.advanceVehicles(*this, OS_TimeAccurate());
             propDynamics.checkImpacts(*this);
         }
+        PROF_LAP("collideCars, prop impacts");
         {
             const TakeDownSignal takeDowns(&Game::signalTakeDownHook, this);
             for (int i = 0; i < (int)cars.size(); ++i) {
@@ -1926,12 +1958,14 @@ void Game::tick() {
                 if (!multiplayerWorld.client()) c.checkForDriverFallingOut();
             }
         }
+        PROF_LAP("vehicles integrate, damage");
         if (!multiplayerWorld.client()) traffic.afterPhysics(*this);
         projectiles.process(*this);
         processKnockOffs();
         processVehicleReactions();
         processVehicleDeaths();
         if (!multiplayerWorld.client()) processPlayerInVehicle();
+        PROF_LAP("traffic after, projectiles, reactions, deaths");
         if (playerCar < 0) {
             finishShortFrame();
             return;
@@ -1955,9 +1989,12 @@ void Game::tick() {
                 for (int i = 0; i < 3; ++i) me.vel[i] = (int32_t)(me.vel[i] * k);
             }
         }
+        PROF_LAP("tick: fire truck, speed changer");
         updateWorldObjects();
+        PROF_LAP("world objects");
         TheParticles().update(frame,world.timeCycle().time(),playerCar >= 0 ? cars[playerCar].pos : player.pos);
         TheSkidmarks().process();
+        PROF_LAP("particles, skidmarks");
         if (cars[playerCar].isBike() && player.hidden) {   // cPed::AnimatePedInVehicle on a bike
             const Vehicle& c = cars[playerCar];
             bool backwards = (int64_t)c.vel[0] * c.fwd[0] + (int64_t)c.vel[1] * c.fwd[1] + (int64_t)c.vel[2] * c.fwd[2] <= 0;
@@ -1969,21 +2006,33 @@ void Game::tick() {
         if (player.hidden) { player.pos[0] = me.pos[0]; player.pos[1] = me.pos[1]; player.pos[2] = me.pos[2]; }
         if (minigameCam.active()) { int32_t at[3]; playerFollowPoint(at); minigameCam.update(at, &collision); }
         else carCam.update(me, &collision);
+        PROF_LAP("camera");
         updateView();
+        PROF_LAP("updateView");
         updateSectors();
+        PROF_LAP("updateSectors");
         updatePopulation();
+        PROF_LAP("updatePopulation");
         peds.spriteFades(*this);
+        PROF_LAP("peds.spriteFades");
         sprintHeld_ = false;
         world.tick();
+        PROF_LAP("world.tick");
         Stats_PlayerProcess(*this);
         processTimeCycle();
+        PROF_LAP("stats, time cycle");
         if (seqCamera.active) world.stream(seqCamera.eye[0] / 4096.f, seqCamera.eye[1] / 4096.f, 2);   // a cutscene
         else if (!freeCam.on || minigameCam.active()) world.stream(me.pos[0] / 4096.f, me.pos[1] / 4096.f, 2);
+        PROF_LAP("world.stream");
         if (!multiplayerWorld.client()) carGens.update(*this);
+        PROF_LAP("car generators");
         removeFarCars();
         collectSectors();
+        PROF_LAP("far cars, sector GC");
         TheSound().update(*this);
+        PROF_LAP("sound");
         Plugins_Tick();
+        PROF_LAP("plugins");
         return;
     }
     {   // cPlayerOnFoot::HandlePlayerSniper: the sniper rifle on foot puts the player in the scope
@@ -2053,12 +2102,15 @@ void Game::tick() {
         weaponCycle = 0;
         flyKickPressed = false;
     }
+    PROF_LAP("tick: input, player task, weapons");
     // Prepare movement before dynamic contacts; the shared integration below advances it once.
     if (!busy) player.act(in, &pedSprites);
     else if (player.dead || arrested_ || scriptAnim) player.stepOneShot(&pedSprites);
     else if (player.reacting() && player.actReaction(&pedSprites,Pedestrians::vehicleAbove(*this,player)))
         TheSound().pedThrownBack(player.pos);   // cAnimation::HandleFrameResets
+    PROF_LAP("player act");
     if (!multiplayerWorld.client()) traffic.update(*this);
+    PROF_LAP("traffic.update");
     {   // cWheeledVehicle::Act's car on its side and cVehicle::OnEnteringWater can signal a takedown
         const TakeDownSignal takeDowns(&Game::signalTakeDownHook, this);
         for (int i = 0; i < (int)cars.size(); ++i) if (multiplayerWorld.simulatesVehicle(*this, i)) {
@@ -2079,8 +2131,10 @@ void Game::tick() {
             }
         }
     }
+    PROF_LAP("vehicles act");
     const bool wasDead = player.dead;
     peds.update(*this);
+    PROF_LAP("peds.update");
     if (!wasDead && player.dead) {
         leaveFootView(deathEye_, deathYaw_, deathPitch_);
         deathFrames_ = 0; deathCameraSettled_ = false;
@@ -2089,12 +2143,14 @@ void Game::tick() {
         player.advance(&collision, false);   // the player may swim
         if (player.splashed) addWaterSplash(player.pos, 9, player.vel, -1);   // cPed::Integrate: fell in
     }
+    PROF_LAP("player advance");
     {
         const TakeDownSignal takeDowns(&Game::signalTakeDownHook, this);
         Vehicle::collideCars(cars, -1, frame);
         multiplayerWorld.advanceVehicles(*this, OS_TimeAccurate());
         propDynamics.checkImpacts(*this);
     }
+    PROF_LAP("collideCars, prop impacts");
     {
         const TakeDownSignal takeDowns(&Game::signalTakeDownHook, this);
         for (int i = 0; i < (int)cars.size(); ++i) {
@@ -2112,14 +2168,18 @@ void Game::tick() {
             if (!multiplayerWorld.client()) c.checkForDriverFallingOut();
         }
     }
+    PROF_LAP("vehicles integrate, damage");
     if (!multiplayerWorld.client()) traffic.afterPhysics(*this);
     projectiles.process(*this);
     processKnockOffs();
     processVehicleReactions();
     processVehicleDeaths();
+    PROF_LAP("traffic after, projectiles, reactions, deaths");
     updateWorldObjects();
+    PROF_LAP("world objects");
     TheParticles().update(frame,world.timeCycle().time(),playerCar >= 0 ? cars[playerCar].pos : player.pos);
     TheSkidmarks().process();
+    PROF_LAP("particles, skidmarks");
     if (player.dead || arrested_) updateDeath();   // (the death camera)
     processDeathWatcher();
     deathScreen.tick();
@@ -2133,23 +2193,35 @@ void Game::tick() {
     } else if (minigameCam.active()) {   // the minigame camera is the active one (cCamera::SwitchToCam)
         int32_t at[3]; playerFollowPoint(at); minigameCam.update(at, &collision);
     } else camera.update(player.pos, player.heading(), player.vel, &collision, cutscene);
+    PROF_LAP("death, camera");
     updateView();
+    PROF_LAP("updateView");
     updateSectors();
+    PROF_LAP("updateSectors");
     updatePopulation();
+    PROF_LAP("updatePopulation");
     peds.spriteFades(*this);
+    PROF_LAP("peds.spriteFades");
     world.tick();
+    PROF_LAP("world.tick");
     Stats_PlayerProcess(*this);
     processTimeCycle();
+    PROF_LAP("stats, time cycle");
     float p[3];
     player.posf(p);
     if (seqCamera.active) world.stream(seqCamera.eye[0] / 4096.f, seqCamera.eye[1] / 4096.f, 2);   // a cutscene
     else if (!freeCam.on || minigameCam.active()) world.stream(p[0], p[1], 2);   // (the free camera streams around itself in render)
+    PROF_LAP("world.stream");
     if (!multiplayerWorld.client()) carGens.update(*this);
+    PROF_LAP("car generators");
     removeFarCars();
     collectSectors();
+    PROF_LAP("far cars, sector GC");
     TheSound().horn = false;
     TheSound().update(*this);
+    PROF_LAP("sound");
     Plugins_Tick();
+    PROF_LAP("plugins");
 }
 
 void Game::render(int W, int H) {
@@ -2167,9 +2239,12 @@ void Game::render(int W, int H) {
     world.propLights.clear();
     world.lightPools = renderStyle.lightPools;
     world.freeView = freeCam.on && !gameCameraForced();   // (a mod's camera: lights sized for any distance)
+    PROF_LAP("render: begin, camera");
     renderProps(cam, false);   // their lights, drawn by the world renderer with its own
+    PROF_LAP("render: prop lights");
     world.drawBeforeLights = [&] { renderProps(cam, true); };
     world.render(cam, W, H);
+    PROF_LAP("render: world.render (props, water, lights inside)");
     // the world renderer leaves the view matrix set: draw the player in the same space
     glEnable(GL_DEPTH_TEST);
     TimeCycle& tc = world.timeCycle();
@@ -2183,6 +2258,7 @@ void Game::render(int W, int H) {
     }
     TheSkidmarks().render();
     for (const Vehicle& c : cars) c.render(carModel(c.infoId));   // (lit by the world renderer's lights)
+    PROF_LAP("render: markers, skidmarks, vehicles");
     renderScriptProps();
     projectiles.render(*this);
     {   // the head lights as UpdateHeadLights and the alarm left them (Vehicle::headLights)
@@ -2219,6 +2295,7 @@ void Game::render(int W, int H) {
     if (playerCar < 0) Tazer_RenderWire(*playerWeapons.current());          // cTazer::Render
     Weapons_RenderThrowArc(*this);
     targeting.render(*this);
+    PROF_LAP("render: script props, vehicle lights, particles, effects");
     glEnable(GL_DEPTH_TEST);
     const float characterAlpha = interpolate && interp_.valid ? renderAlpha : 1.f;
     peds.render(&pedSprites, &light, characterAlpha, &cars, view.pos);
@@ -2296,6 +2373,7 @@ void Game::render(int W, int H) {
     }
     float p[3];
     player.posf(p);
+    PROF_LAP("render: peds, player, GPS");
     if (showCollision) { collision.debugDraw(p[0], p[1], 40.f); roads.debugDraw(p[0], p[1], 80.f); }
     if (scope.active && playerCar < 0) scope.renderScope(W, H);   // cSniperCam::Set's scope model
     glDisable(GL_DEPTH_TEST);
@@ -2336,6 +2414,7 @@ void Game::render(int W, int H) {
             mgPrevDown_ = down;
         }
     }
+    PROF_LAP("render: grade, cutscene, minigames");
     renderMissionHud(W, H);     // the screen fade and the objective line
 
     Hud_Begin(W, H);
@@ -2436,6 +2515,7 @@ void Game::render(int W, int H) {
     }
     if (!pauseOpen) devMenu.render(*this, W, H);   // F3, over everything but the pause screen
     restoreInterpolation();
+    PROF_LAP("render: HUD, pause, PDA");
 }
 
 void Game::newGameOrLoad() {
@@ -2458,7 +2538,9 @@ void Game::run() {
     const double step = 1.0 / 30.0;   // OS_ApplicationTick: the game logic runs at 30 fps
     double acc = 0, last = OS_TimeAccurate();
     bool running = true;
+    prof::mark();
     while (running) {
+        PROF_LAP("run: swap and the 10 s report itself");
         running = Host_PumpEvents();
         while (int k = Host_PopKey()) {
             if (key(k)) continue;
@@ -2482,9 +2564,14 @@ void Game::run() {
         acc += uiPaused ? 0.0 : (now - last) * std::max(0.f, std::min(gameSpeed, 20.f));
         last = now;
         acc = std::min(acc, 0.25 * std::max(1.f, gameSpeed));   // don't spiral after a stall
+        PROF_LAP("run: events, keys");
         while (acc >= step) { tick(); acc -= step; }
+        prof::mark();
         renderAlpha = gameSpeed > 0.f ? (float)std::min(1.0, acc / step) : 1.f;
-        render((int)OS_ScreenGetWidth(), (int)OS_ScreenGetHeight());
+        {
+            PROF_SCOPE("render (all)");
+            render((int)OS_ScreenGetWidth(), (int)OS_ScreenGetHeight());
+        }
         OS_ScreenSwapBuffers();
     }
 }
