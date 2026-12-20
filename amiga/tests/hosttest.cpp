@@ -20,6 +20,7 @@
 
 // This test links the real GL bridge (gl_minigl_emul.cpp) but no audio backend: the host asks for this one.
 void AudioAhi_CloseAll() {}
+double AudioAhi_TakeCallbackSeconds() { return 0; }   // no mixer here either
 
 static double now() {   // seconds, monotonic
     struct timespec ts;

@@ -19,6 +19,9 @@ What is rewritten (texload.cpp's lookup: dxt.bin first, then the game.pak resour
     textures first until --pak-budget-mb is reached; --png raw converts all (fails when it does not fit), --png keep
     none.
   * 565, 4444 and 8-bit luminance textures are copied as they are, unless a size rule halves them.
+  * music (*.mp3 at the data root) is re-encoded at --music-rate Hz mono (default 22050; 0 keeps it): the game
+    decodes MP3 with minimp3 in its audio thread, and 44.1 kHz stereo took ~85% of the 68060 (measured on the
+    A4000). Needs the Python package soundfile (libsndfile 1.1+ with MPEG support) for that step.
   * size rules: any texture larger than 2048 (the R200 limit) is halved until it fits. World/model textures (the ids
     only models and world blocks reference: UVs normalised, size never read) are halved until they are at most
     --world-max texels (default 512; --halve-world = 256). Textures whose pixel size the game reads (sprite sheets,
@@ -724,6 +727,37 @@ def copy_tree(src, dst, skip):
     return files
 
 
+def shrink_music(out_dir, rate, log):
+    """The music at the root of OUT (hard links of DATA's files) as `rate` Hz mono MP3, each written to a new file
+    that replaces the link (DATA is never written). A 2:1 (or k:1) rate cut with a box low-pass; other ratios by
+    linear interpolation. Files already at or under `rate` mono are left as they are."""
+    import soundfile as sf
+    before = after = n = 0
+    for name in sorted(os.listdir(out_dir)):
+        path = os.path.join(out_dir, name)
+        if not name.lower().endswith('.mp3') or not os.path.isfile(path):
+            continue
+        pcm, src = sf.read(path, dtype='float32', always_2d=True)
+        if src <= rate and pcm.shape[1] == 1:
+            continue
+        mono = pcm.mean(axis=1)
+        if src > rate:
+            if src % rate == 0:
+                k = src // rate
+                mono = mono[:len(mono) // k * k].reshape(-1, k).mean(axis=1)
+            else:
+                t = np.arange(0, len(mono) - 1, src / rate)
+                mono = np.interp(t, np.arange(len(mono)), mono).astype(np.float32)
+        out_rate = min(src, rate)
+        tmp = path + '.tmp'
+        sf.write(tmp, mono, out_rate, format='MP3', subtype='MPEG_LAYER_III')
+        before += os.path.getsize(path)
+        os.replace(tmp, path)   # replaces the link, not the file it points to
+        after += os.path.getsize(path)
+        n += 1
+    log('music: %d file(s) as %d Hz mono MP3, %s -> %s' % (n, rate, mb(before), mb(after)))
+
+
 def class_of(fmt):
     return {FMT_PNG: 'PNG', FMT_5551: '5551', FMT_4444: '4444', FMT_565: '565', FMT_LUM: 'lum8', FMT_LUMA: 'lum+a8',
             **{f: 'DXT (pak)' for f in DXT_FMTS}, **{f: 'PVRTC' for f in PVR_FMTS}}[fmt]
@@ -807,6 +841,8 @@ def convert(data_dir, out_dir, args, log):
         len(tex), len(dxt), len(world & set(tex)), mb(expected * PAGE)))
 
     files = copy_tree(data_dir, out_dir, {'game.pak', 'dxt.bin'})
+    if args.music_rate:
+        shrink_music(out_dir, args.music_rate, log)
     count = pak.count
     outpak = PakOut(os.path.join(out_dir, 'game.pak'), count, pak.version)
     todo = [i for i in range(count) if i in tex and tex[i].convert]
@@ -1084,6 +1120,7 @@ def main(argv=None):
     ap.add_argument('--pak-budget-mb', type=float, default=768.0, help='--png auto stops converting at this size')
     ap.add_argument('--keep-size', type=int, nargs='*', help='extra texture ids that are never halved')
     ap.add_argument('--jobs', type=int, default=0, help='worker processes (1 = none; default cpus - 1)')
+    ap.add_argument('--music-rate', type=int, default=22050, help='music re-encoded at this rate, mono (0: kept)')
     ap.add_argument('--check', action='store_true', help='verify OUT after converting')
     ap.add_argument('--check-only', action='store_true', help='only verify an existing OUT')
     args = ap.parse_args(argv)

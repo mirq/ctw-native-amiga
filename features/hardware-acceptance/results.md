@@ -111,3 +111,36 @@ Built and tested (features/fps-meter), on in the Amiga build; not yet seen on th
   the meter. What is missing is speed: features/bridge-culling (committed, not yet measured on the machine).
 - After the debugger killed that run (it held the MiniGL context), the machine stopped answering the agent; a
   reboot is needed (not done without the owner's OK).
+
+## Frame rate in game, 2026-12-19/20 (A4000, HD 5450, Evergreen minigl68k ctw-dynamic-colors)
+All numbers come from the 10 s lines the Amiga build writes to stderr: frames, draws, bridge time, mixer time,
+streaming, and memory. The run is the first mission (kena01): its intro cutscene, then the city.
+
+| Step | In-game frame rate | Commit |
+|---|---|---|
+| Culling build, no further fixes | bad_alloc at the first cutscene (fast RAM 5 MB free of 267) | - |
+| Texture cap 1024 (MiniGL keeps 2 copies of each texture) | 0.01-0.02 fps (62 s frames); 112 MB free | 4e3d43d |
+| Fast array path, VRAM-resident VBOs, kept lit colours | still ~0.01 fps: the CPU was elsewhere | 6b7a53f |
+| Audio off (CTW_NOAUDIO=1): the mixer had taken 85% of the CPU | 0.68 fps | fe8e18a |
+| + Begin/End blocks as one array draw | 1.25 fps (audio off) | fe8e18a |
+| Audio on: music 22 kHz mono, the equaliser flushed and decimated, mixing at 22.05 kHz | 0.41 fps with sound | this change |
+
+The game's own fps meter (top right) shows the same frame rate.
+
+Where a frame goes now (audio off, about 800 ms):
+- about 390 ms in the game's own per-vertex work in Begin/End blocks: CPU skinning of characters
+  (src/gfx/character.cpp) and the bridge's lighting of those vertices;
+- 130 ms in the batched immediate draws, 60 ms in the world's glDrawArrays (15 draws after culling);
+- about 200 ms in the game ticks and the rest.
+
+With sound on, the mixer takes about 60% of the CPU:
+- minimp3 on a 22.05 kHz mono track: 30% of the CPU in real time (measured: 38.6 s of audio decoded in 11.7 s).
+  At the original 44.1 kHz stereo it would need about 120%, more than the whole machine.
+- The rest is the per-sample mixing of sound effects and music, in double and float.
+- The equaliser's band filters had decayed into denormal floats. The 68060 traps on denormals: one second of
+  silence took 40 s of CPU. They are now flushed, and run on every 2nd sample (68k build only, PC bit for bit).
+
+30 fps is far off on this machine: a frame now costs 0.8 s (audio off) to 2.4 s (sound on). What is left to try:
+- the mixer (fixed point, fewer voices, music at 11 kHz, or a non-MP3 format);
+- skinning cached per pose;
+- the game ticks.

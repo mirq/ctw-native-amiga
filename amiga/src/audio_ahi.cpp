@@ -58,6 +58,7 @@
 #include <cstring>
 #include <csignal>
 #include <cstdio>
+#include <time.h>
 #include <exception>
 #include <thread>
 #include <exec/types.h>
@@ -80,6 +81,7 @@ const int kChildPri = 2;   // just above the game's main task (0)
 const int kBufs = 2;       // ring of AHI requests (see Latency above)
 
 struct Dev {
+    volatile double callbackSeconds = 0;   // the mixer's time (AudioAhi_TakeCallbackSeconds)
     bool open;                       // the device exists (thread running)
     bool semInit;
     bool hooks;                      // atexit / terminate handler registered
@@ -196,7 +198,11 @@ void run() {
             ObtainSemaphore(&g.lock);
             if (!silent && !g.paused && !g.stop && g.callback) {
                 try {
+                    timespec t0{}, t1{};
+                    clock_gettime(CLOCK_MONOTONIC, &t0);
                     g.callback(g.userdata, buf[i], (int)g.bytes);
+                    clock_gettime(CLOCK_MONOTONIC, &t1);
+                    g.callbackSeconds += (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
                     played = true;
                 } catch (const std::exception& e) {
                     silent = true;
@@ -280,6 +286,12 @@ void failOpen(const char* why) {
 
 // Closes the device if it is open (safe to call any time, from the opener's task). Also the atexit handler.
 void AudioAhi_CloseAll() { SDL_CloseAudioDevice(1); }
+
+double AudioAhi_TakeCallbackSeconds() {   // seconds spent in the game's mixer since the last call (10 s report)
+    const double s = g.callbackSeconds;
+    g.callbackSeconds = 0;
+    return s;
+}
 
 SDL_AudioDeviceID SDL_OpenAudioDevice(const char*, int iscapture, const SDL_AudioSpec* want, SDL_AudioSpec* have, int) {
     if (g.open) { failOpen("device already open"); return 0; }

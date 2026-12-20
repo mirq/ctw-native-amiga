@@ -53,7 +53,8 @@ unsigned long GlMiniGL_TextureBytes(unsigned* largestW, unsigned* largestH);  //
 unsigned GlMiniGL_LiveTextures();  // gl_minigl_emul.cpp
 void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts, unsigned long* imBlocks,
                         unsigned long* imVerts);  // gl_minigl_emul.cpp
-void AudioAhi_CloseAll();  // audio_ahi.cpp: closes the AHI device if the game left it open (it never calls Audio_Shutdown)
+void AudioAhi_CloseAll();  // audio_ahi.cpp
+double AudioAhi_TakeCallbackSeconds();   // audio_ahi.cpp: the game's mixer: closes the AHI device if the game left it open (it never calls Audio_Shutdown)
 
 struct IntuitionBase* IntuitionBase = nullptr;
 struct Library* KeymapBase = nullptr;
@@ -408,6 +409,7 @@ void OS_ScreenSwapBuffers() {
         std::fprintf(stderr, "[%.0f s] in the GL bridge: textures %.1f s, buffers %.1f s, glDrawArrays %.1f s, "
                      "glBegin..End %.1f s (%lu blocks batched, their draws %.1f s), swaps %.1f s\n", now, tTex, tBuf,
                      tDraw, tIm, batched, tImDraw, g_swapTime);
+        std::fprintf(stderr, "[%.0f s] the sound mixer (audio thread): %.1f s\n", now, AudioAhi_TakeCallbackSeconds());
         g_swapTime = 0;
         std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
                      "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,

@@ -14,6 +14,7 @@
 #include <vector>
 
 void AudioAhi_CloseAll() {}   // the host asks for it; no audio here
+double AudioAhi_TakeCallbackSeconds() { return 0; }   // no mixer here either
 
 static int env(const char* name, int def) {
     const char* v = std::getenv(name);

@@ -13,8 +13,15 @@
 #define MINIMP3_IMPLEMENTATION
 #include <minimp3_ex.h>
 
-// Output is always 44.1 kHz stereo s16; tracks at other rates are resampled (linear) and mono is duplicated.
+// Output is 44.1 kHz stereo s16 (22.05 kHz on the 68k build); tracks at other rates are resampled (linear) and mono is
+// duplicated.
+#if defined(__mc68000__)
+// The 68060 mixes at half the rate: every voice, the music and the equaliser cost per output sample, and the sound
+// effects are 22050 Hz (the Amiga data's music too: amiga/tools/prepare_amiga.py --music-rate).
+static const int kOutRate = 22050;
+#else
 static const int kOutRate = 44100;
+#endif
 static SDL_AudioDeviceID g_dev = 0;
 
 // MP3s are streamed through the data layer, so they can come from a folder or from inside the exe.
@@ -57,9 +64,30 @@ struct BandFilters {
     }
     void add(float x) {
         for (int k = 0; k < 9; ++k) lp[k] = a[k] * lp[k] + (1.f - a[k]) * x;
+#if defined(__mc68000__)
+        // The 68060's FPU has no denormals: an operation on one traps into 68060.library, and these decaying filters
+        // reach them in every quiet stretch (one second of silence took 40 s on the A4000). Values that small are no
+        // level the equaliser can show: flushed to zero.
+        for (int k = 0; k < 9; ++k) if (std::fabs(lp[k]) < 1e-12f) lp[k] = 0.f;
+        for (int b = 0; b < 8; ++b) {
+            float d = lp[b + 1] - lp[b];
+            if (std::fabs(d) < 1e-12f) d = 0.f;
+            const float e = decay * energy[b] + (1.f - decay) * d * d;
+            energy[b] = e < 1e-24f ? 0.f : e;
+        }
+#else
         for (int b = 0; b < 8; ++b) { const float d = lp[b + 1] - lp[b]; energy[b] = decay * energy[b] + (1.f - decay) * d * d; }
+#endif
     }
 };
+#if defined(__mc68000__)
+// The equaliser's filters run on every kBandStep-th output sample at kOutRate / kBandStep (11 kHz): at 44.1 kHz they
+// took half of the 68060 by themselves. They only feed the radio app's level bars.
+static const int kBandStep = 2;
+#else
+static const int kBandStep = 1;
+#endif
+static int g_bandPhase = 0;
 static BandFilters g_bands;
 static std::atomic<float> g_bandOut[8];
 
@@ -293,7 +321,7 @@ static void SDLCALL mix(void*, Uint8* out8, int len) {
         for (auto& b : g_bandOut) b = 0.f;
         return;
     }
-    if (g_bands.decay == 0.f) g_bands.init(kOutRate);
+    if (g_bands.decay == 0.f) g_bands.init(kOutRate / kBandStep);
     Stream& s = *g_music;
     const double step = (double)s.rate / kOutRate;
     const float vol = g_volume.load();
@@ -319,7 +347,10 @@ static void SDLCALL mix(void*, Uint8* out8, int len) {
             out[i * 2 + c] = (int16_t)v;
             peak = std::max(peak, std::fabs(v) / 32768.f);
         }
-        g_bands.add(mono);
+        if (++g_bandPhase >= kBandStep) {   // every sample on the PC (kBandStep 1)
+            g_bandPhase = 0;
+            g_bands.add(mono);
+        }
         s.pos += step;
         s.bufStart = (size_t)s.pos > 0 ? (size_t)s.pos - 1 : 0;   // frames before this can be dropped
         s.framesPlayed++;
