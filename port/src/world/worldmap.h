@@ -41,6 +41,7 @@ struct WorldDraw {                 // one texture/material run inside a block me
     uint32_t mask = 0xFFFFFFFFu;   // animated batches: drawn when (mask & anims[anim].current) != 0
     int anim = -1;                 // index into WorldBlockMesh::anims, -1 = static
     int32_t swapModel = -1;        // a swappable instance's own run: its model id (BuildingSwaps), else -1
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // its vertices' box (WorldRenderer::upload; the draw culling)
 };
 
 // Texture/visibility animation of a model (its A blocks of 192 bytes: u32 mask[32], i16 frames[32], negative =

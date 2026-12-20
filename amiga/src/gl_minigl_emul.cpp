@@ -66,11 +66,12 @@ double nowSec() {   // CLOCK_MONOTONIC: timer.device's microsecond counter (as a
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
+bool g_timing = true;   // GlMiniGL_SetTiming: the per-call timers (each a timer.device read) on or off
 struct Timed {
     double& acc;
     double t0;
-    explicit Timed(double& a) : acc(a), t0(nowSec()) {}
-    ~Timed() { acc += nowSec() - t0; }
+    explicit Timed(double& a) : acc(a), t0(g_timing ? nowSec() : 0) {}
+    ~Timed() { if (g_timing) acc += nowSec() - t0; }
 };
 
 struct TexInfo { uint16_t w, h, minF, magF, wrapS, wrapT; uint8_t shift; };   // w, h: the game's level 0 size
@@ -336,7 +337,7 @@ unsigned long g_siteVerts0 = 0;
 
 void GLAD_API_PTR w_Begin(GLenum mode) {
     ++g_imBlocks;
-    g_tImStart = nowSec();
+    g_tImStart = g_timing ? nowSec() : 0;
     {
         const uintptr_t pc = (uintptr_t)__builtin_return_address(0);
         g_siteCur = -1;
@@ -365,7 +366,7 @@ void GLAD_API_PTR w_End() {
     } else {
         r.End();
     }
-    const double dt = nowSec() - g_tImStart;
+    const double dt = g_timing ? nowSec() - g_tImStart : 0;
     g_tIm += dt;
     if (g_siteCur >= 0) {
         Site& st = g_sites[g_siteCur];
@@ -1816,6 +1817,7 @@ void GlMiniGL_Shutdown() {
 
 void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
 void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
+void GlMiniGL_SetTiming(bool on) { g_timing = on; }
 void GlMiniGL_SetTextureCap(int texels) { g_texMax = texels; }
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw, unsigned long* batched) {
     *tex = g_tTex; *buf = g_tBuf; *draw = g_tDraw; *im = g_tIm; *imDraw = g_tImDraw; *batched = g_imBatched;

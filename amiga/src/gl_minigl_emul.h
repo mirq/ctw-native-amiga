@@ -25,6 +25,8 @@ bool GlMiniGL_CpuLighting();
 // Frustum culling of VBO draws (features/bridge-culling): on after GlMiniGL_Install unless CTW_CULL=0. Counts of
 // tested draws that were drawn / dropped since the install.
 void GlMiniGL_SetCulling(bool on);
+// The bridge's per-call timers for the 10 s report (a timer.device read each; off with CTW_PROF=0).
+void GlMiniGL_SetTiming(bool on);
 // The texture size cap (CTW_TEXMAX, default 1024; 0 = off): larger level-0 uploads are halved until they fit.
 void GlMiniGL_SetTextureCap(int texels);
 // Evergreen minigl68k's array hints: buffer-object draws resident in VRAM, colours streamed, normal arrays off

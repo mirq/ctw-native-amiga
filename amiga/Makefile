@@ -119,7 +119,7 @@ GLINST     := $(BUILD)/generated/gl_minigl_install.cpp
 GLBRIDGE_OBJ := $(BUILD)/amiga/src/gl_minigl_emul.cpp.o $(BUILD)/generated/gl_minigl_install.o \
               $(BUILD)/generated/gl_minigl_thunks.o $(BUILD)/generated/gl_null.o
 MGLCLIENT_OBJ := $(BUILD)/minigl/minigl68k_open.o $(BUILD)/minigl/minigl_dispatch_stub_gcc.o
-REAL_OBJ   := $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp) $(GLBRIDGE_OBJ) \
+REAL_OBJ   := $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp src/amiga_sampler.cpp) $(GLBRIDGE_OBJ) \
               $(MGLCLIENT_OBJ) $(AUDIO_OBJ)
 
 game: $(BUILD)/GTACTW
@@ -152,7 +152,7 @@ dist: $(BUILD)/GTACTW $(BUILD)/GTACTW-headless $(BUILD)/hosttest $(BUILD)/ahiton
 # hosttest: the display/input host and the GL bridge on the real machine (clear colour cycles, input echoed, ESC quits)
 hosttest: $(BUILD)/hosttest
 $(BUILD)/hosttest: $(BUILD)/amiga/tests/hosttest.cpp.o $(PLATFORM_OBJ) $(STACK_OBJ) \
-                   $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp) $(GLBRIDGE_OBJ) \
+                   $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp src/amiga_sampler.cpp) $(GLBRIDGE_OBJ) \
                    $(MGLCLIENT_OBJ) $(BUILD)/libctw_engine.a
 	$(CXX) $(LDFLAGS) $(STACK_LD) $^ -o $@
 
@@ -176,7 +176,7 @@ $(BUILD)/tests/amiga_keys: tests/amiga_keys_test.cpp src/amiga_keys.cpp
 # drawbench: the world draw (VBO, lighting, texture) through the bridge and minigl68k, timed on the real machine
 drawbench: $(BUILD)/drawbench
 $(BUILD)/drawbench: $(BUILD)/amiga/tests/drawbench.cpp.o $(PLATFORM_OBJ) $(STACK_OBJ) \
-                    $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp) $(GLBRIDGE_OBJ) \
+                    $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp src/amiga_sampler.cpp) $(GLBRIDGE_OBJ) \
                     $(MGLCLIENT_OBJ) $(BUILD)/libctw_engine.a
 	$(CXX) $(LDFLAGS) $(STACK_LD) $^ -o $@
 

@@ -29,6 +29,11 @@ struct WorldCamera {
 void WorldRenderer_SetWaterCulling(bool on);
 // The test: the 20 x 20 tile around (cx, cy) at z wholly outside one clip plane of mvp (column-major).
 bool WorldRenderer_TileOutside(const float* mvp, float cx, float cy, float z);
+// The world's draws: a draw whose box lies wholly outside one clip plane is skipped before its GL calls (the
+// Amiga turns it on: the bridge would drop 14 of 15 after their state calls, features/render-perf). Off: unchanged.
+void WorldRenderer_SetDrawCulling(bool on);
+// True when the box [lo, hi] lies wholly outside one clip plane of mvp (column-major).
+bool WorldRenderer_BoxOutside(const float* mvp, const float lo[3], const float hi[3]);
 
 class WorldRenderer {
 public:

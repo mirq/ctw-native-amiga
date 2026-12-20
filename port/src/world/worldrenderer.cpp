@@ -66,6 +66,18 @@ void WorldRenderer::upload(LoadedBlock& b) {
     glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(b.mesh.verts.size() * sizeof(WorldVertex)), b.mesh.verts.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    for (WorldDraw& d : b.mesh.draws) {   // each draw's box, for the draw culling (the vertices go below)
+        bool any = false;
+        for (uint32_t i = d.first; i < d.first + d.count && i < b.mesh.verts.size(); ++i) {
+            const WorldVertex& w = b.mesh.verts[i];
+            const float p[3] = {w.x, w.y, w.z};
+            for (int k = 0; k < 3; ++k) {
+                if (!any || p[k] < d.lo[k]) d.lo[k] = p[k];
+                if (!any || p[k] > d.hi[k]) d.hi[k] = p[k];
+            }
+            any = true;
+        }
+    }
     b.mesh.verts.clear();
     b.mesh.verts.shrink_to_fit();
 }
@@ -120,6 +132,26 @@ bool WorldRenderer::stream(float x, float y, int budget) {
 // Sea (cWaterBlock: z -7.5, UV scroll, tile UV size 0x800) and lake (cLakeBlock: z -2.5, no scroll, 0x1000).
 static bool g_waterCull = false;
 void WorldRenderer_SetWaterCulling(bool on) { g_waterCull = on; }
+static bool g_drawCull = false;
+void WorldRenderer_SetDrawCulling(bool on) { g_drawCull = on; }
+
+bool WorldRenderer_BoxOutside(const float* m, const float lo[3], const float hi[3]) {
+    unsigned all = 0x3F;   // bit per plane: -x, +x, -y, +y, near, far; cleared by a corner inside it
+    for (int k = 0; k < 8 && all; ++k) {
+        const float x = (k & 1) ? hi[0] : lo[0], y = (k & 2) ? hi[1] : lo[1], z = (k & 4) ? hi[2] : lo[2];
+        float c[4];
+        for (int r = 0; r < 4; ++r) c[r] = m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r];
+        unsigned out = 0;
+        if (c[0] < -c[3]) out |= 1;
+        if (c[0] > c[3]) out |= 2;
+        if (c[1] < -c[3]) out |= 4;
+        if (c[1] > c[3]) out |= 8;
+        if (c[2] < -c[3]) out |= 16;
+        if (c[2] > c[3]) out |= 32;
+        all &= out;
+    }
+    return all != 0;
+}
 
 // True when the 20 x 20 tile around (cx, cy) at height z lies wholly outside one clip plane of mvp (column-major).
 bool WorldRenderer_TileOutside(const float* m, float cx, float cy, float z) {
@@ -445,6 +477,20 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 
     static const char* onlyTex = getenv("CTW_ONLYTEX");   // debug: draw a single texture
+    // the draw culling (Amiga): projection x modelview once; the blocks are drawn in world space under it
+    float mvp[16];
+    if (g_drawCull) {
+        float P[16], V[16];
+        glGetFloatv(GL_PROJECTION_MATRIX, P);
+        glGetFloatv(GL_MODELVIEW_MATRIX, V);
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                mvp[c * 4 + r] = P[r] * V[c * 4] + P[4 + r] * V[c * 4 + 1] + P[8 + r] * V[c * 4 + 2] + P[12 + r] * V[c * 4 + 3];
+    }
+    // what the last draw leaves bound that the reset after the loop does not touch (its colour, its texture)
+    bool lastSkipped = false;
+    GLuint lastTex = 0;
+    float lastColour[4] = {1.f, 1.f, 1.f, 1.f};
     // Render lists 0..11 in order, like cGame: Render(0,1), [water], Render(2,7), Render(8,11).
     for (int list = 0; list <= 11; ++list) {
         if (list == 2) {   // cEffectManager::PreWorldAlphaRender: water, blended, no depth writes, no culling
@@ -484,6 +530,15 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
                 if (d.anim >= 0 && !(d.mask & b.mesh.anims[d.anim].current)) continue;   // animation frame
                 if (d.swapModel >= 0 && !swaps_.shown((uint16_t)d.swapModel)) continue;   // swapped out
                 if (onlyTex && atoi(onlyTex) != d.texture) continue;
+                GLuint tex = 0;
+                if (g_drawCull) {
+                    tex = textured ? Assets_Texture(d.texture) : 0;   // (loads it as before: also when culled)
+                    lastTex = tex;
+                    lastColour[0] = tint[0]; lastColour[1] = tint[1]; lastColour[2] = tint[2];
+                    lastColour[3] = list == 0 ? 1.f : d.alpha;
+                    lastSkipped = WorldRenderer_BoxOutside(mvp, d.lo, d.hi);
+                    if (lastSkipped) continue;   // wholly outside one clip plane: GL would draw none of it
+                }
                 if (!bound) {
                     glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
                     glVertexPointer(3, GL_FLOAT, sizeof(WorldVertex), (void*)0);
@@ -491,7 +546,7 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
                     glTexCoordPointer(2, GL_FLOAT, sizeof(WorldVertex), (void*)24);
                     bound = true;
                 }
-                GLuint tex = textured ? Assets_Texture(d.texture) : 0;
+                if (!g_drawCull) tex = textured ? Assets_Texture(d.texture) : 0;   // (the PC's order of calls)
                 if (tex) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex); }
                 else glDisable(GL_TEXTURE_2D);
                 if (d.flags & 0x10) glDisable(GL_CULL_FACE); else glEnable(GL_CULL_FACE);
@@ -501,6 +556,10 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
                 glDrawArrays(GL_TRIANGLES, (GLint)d.first, (GLsizei)d.count);
             }
         }
+    }
+    if (lastSkipped) {   // as if the skipped last draw had set them
+        if (lastTex) glBindTexture(GL_TEXTURE_2D, lastTex);
+        glColor4f(lastColour[0], lastColour[1], lastColour[2], lastColour[3]);
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glDisableClientState(GL_VERTEX_ARRAY);

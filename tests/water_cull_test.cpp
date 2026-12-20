@@ -25,6 +25,22 @@ int main() {
     CHECK(WorldRenderer_TileOutside(p, 0, 0, 50));        // behind the camera
     CHECK(WorldRenderer_TileOutside(p, 200, 0, -50));     // far to the side (|x| > |w|)
     CHECK(!WorldRenderer_TileOutside(p, 55, 0, -50));     // its near corner at x = 45 is inside
+    // WorldRenderer_BoxOutside (features/render-perf): a world draw's box, the same rule over 8 corners
+    auto box = [](const float* m, float x0, float y0, float z0, float x1, float y1, float z1) {
+        const float lo[3] = {x0, y0, z0}, hi[3] = {x1, y1, z1};
+        return WorldRenderer_BoxOutside(m, lo, hi);
+    };
+    CHECK(!box(o, -10, -10, -10, 10, 10, 10));             // inside
+    CHECK(!box(o, 90, -10, 0, 120, 10, 0));                // straddles the right edge
+    CHECK(box(o, 101, -10, 0, 120, 10, 0));                // wholly right
+    CHECK(box(o, -120, -10, 0, -101, 10, 0));              // wholly left
+    CHECK(box(o, -10, 101, 0, 10, 130, 0));                // wholly above
+    CHECK(box(o, 0, 0, 101, 5, 5, 140));                   // beyond the far plane
+    CHECK(!box(o, -500, -500, -5, 500, 500, 5));           // larger than the view: every plane has a corner inside
+    CHECK(!box(o, 99, 99, 0, 150, 150, 0));                // one corner in the view
+    CHECK(box(p, -5, -5, 10, 5, 5, 20));                   // behind the camera
+    CHECK(!box(p, -5, -5, -20, 5, 5, 20));                 // around the camera
+    CHECK(box(p, 100, -5, -50, 120, 5, -40));              // to the side
     std::printf("water_cull_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

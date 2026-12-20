@@ -40,6 +40,7 @@
 #include <libraries/minigl_dispatch.h>
 #undef atexit
 #include "amiga_keys.h"
+#include "amiga_sampler.h"
 #include "amiga_malloc.h"
 #include "host_input.h"
 #include <SDL.h>
@@ -51,6 +52,7 @@ void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);   // gl_min
 void GlMiniGL_SiteStats(FILE* out, double now);   // gl_minigl_emul.cpp
 void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts);   // gl_minigl_emul.cpp
 void GlMiniGL_SetGpuLighting(bool on);                             // gl_minigl_emul.cpp
+void GlMiniGL_SetTiming(bool on);                                  // gl_minigl_emul.cpp
 bool GlMiniGL_GpuLighting();
 void GlMiniGL_GpuLitStats(unsigned long* drawn, unsigned long* dropped, unsigned long why[4]);
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw,
@@ -267,14 +269,21 @@ bool Host_Init(const char* title, int w, int h) {
         printf("Host_Init: GL lighting of array draws %s\n", GlMiniGL_GpuLighting() ? "in the vertex shader" : "on the CPU");
         WorldRenderer_SetWaterCulling(resident);
     }
+    // the world's draws culled in WorldRenderer before their GL calls (features/render-perf). CTW_DRAWCULL=0: off.
+    WorldRenderer_SetDrawCulling(true);
+    if (const char* e = envOrNull("CTW_DRAWCULL")) WorldRenderer_SetDrawCulling(strcmp(e, "0") != 0);
     // the game's frame sections (port/src/os/prof.h, features/game-logic-perf) in the 10 s report. CTW_PROF=0: off.
     prof::g_on = true;
     if (const char* e = envOrNull("CTW_PROF")) prof::g_on = strcmp(e, "0") != 0;
+    GlMiniGL_SetTiming(prof::g_on);   // (and the GL bridge's own timers: every clock read also wakes the sampler)
     if (prof::g_on) {   // one mark's own cost: the report's sections each carry one per call
         const double t0 = OS_TimeAccurate();
         for (int i = 0; i < 1000; ++i) (void)OS_TimeAccurate();
         printf("Host_Init: frame sections timed, %.1f us a clock read\n", (OS_TimeAccurate() - t0) * 1000.0);
     }
+    // CTW_SAMPLE=1: the sampling profiler (src/amiga_sampler.cpp), its samples in T:ctw.samples at the end
+    if (const char* e = envOrNull("CTW_SAMPLE"); e && strcmp(e, "0") != 0)
+        if (!AmigaSampler_Start((const void*)MiniGLDispatch->GLDrawArrays)) printf("Host_Init: the sampler did not start\n");
 
     g_win = (struct Window*)mglGetInputWindowHandle();
     if (!g_win) g_win = (struct Window*)mglGetWindowHandle();
@@ -346,6 +355,7 @@ bool Host_PumpEvents() {
 
 // Order: audio, pointer, input messages and IDCMP, the GL bridge, the context, the library.
 void Host_Shutdown() {
+    AmigaSampler_Stop();
     AudioAhi_CloseAll();   // the game never calls Audio_Shutdown on exit
     if (g_win) {
         setPointerHidden(false);                      // ClearPointer while the window exists
