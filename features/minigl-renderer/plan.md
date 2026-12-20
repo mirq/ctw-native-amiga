@@ -87,11 +87,22 @@ Post effects (shaders), the movie player, mods (no DLLs on Amiga).
 - minor: glGetBufferSubData never called (skip); glClearStencil and STENCIL_BUFFER_BIT masked out of glClear;
   glColorMask all-FALSE refused by MiniGL -> no-op (HUD overdraw repaints it); stage 1 acceptance = screenshots.
 
-## Frame budget (to be filled with measurements; 15 fps = 66.7 ms)
-| item | source | budget |
-|---|---|---|
-| Game::tick() | step 5 headless benchmark on the 68060 | ? |
-| world (culled, resident) | stage 2a/2b | ? |
-| immediate mode (HUD, sprites, peds, particles) | MINIGL_PERF | ? |
-| present (fullscreen 16-bit) | MiniGL | ? |
+## Frame budget (15 fps = 66.7 ms; measured on the A4000, 2026-12-20)
+Measured in game, mission kena01, city after the intro, Evergreen minigl68k (ctw-dynamic-colors). Sources: the
+Amiga build's 10 s stderr lines (bridge timers, frames, draws), amiga_prof.cpp (streaming), drawbench, the
+headless benchmark. Audio off unless stated; a frame is ~800 ms (1.25 fps).
+
+| item | source | measured | budget at 15 fps |
+|---|---|---|---|
+| Game::tick() | headless benchmark (600 walking ticks); a frame runs 1-7 ticks | 34.9 ms per tick | over budget by itself at 2+ ticks |
+| world (culled, resident, kept lit colours) | 10 s line: glDrawArrays time, 15 draws / ~7,000 vertices | ~60 ms/frame (drawbench: 53 ms for 45,000 lit vertices) | about 1x |
+| immediate mode: the batched draws | 10 s line: Begin/End blocks drawn as one array | ~130 ms/frame (~45 blocks, ~25,000 vertices) | 2x |
+| immediate mode: the game's per-vertex work in the blocks | 10 s line: glBegin..End minus the draws | ~390 ms/frame (character skinning on the CPU, the bridge's lighting) | 6x |
+| present (fullscreen 16-bit) | 10 s line: swaps | ~10 ms/frame | fits |
+| world streaming (block builds) | amiga_prof.cpp | 0.4 s per block build; 0 per frame once the area is loaded | spikes only |
+| sound mixer (audio thread, above the game) | 10 s line: callback time | ~56% of the time (minimp3 at 22 kHz mono is 30% of the CPU) | over budget by itself |
+| total | | ~800 ms/frame without sound, ~2.2 s with | 12x-33x over |
+
+30 fps (33.3 ms) is out of reach on the 68060 without cutting the game's own CPU work (skinning, ticks) and the
+music decoding: see features/hardware-acceptance/results.md for what was done and what is left.
 | uploads / re-bakes (time-sliced) | | ? |
