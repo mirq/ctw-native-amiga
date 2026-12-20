@@ -913,6 +913,8 @@ void testCpuLighting() {
     const FkEvent* d = lastDraw();
     CHECK(d && d->f[0] == 0.0f);   // MiniGL's lighting off for the draw
     CHECK(d && d->f[1] == 1.0f);   // with a colour array
+    CHECK(fk.ctype == kMglUbyteArgb && fk.normalArrayAtDraw == 0);   // MiniGL's fast fetch: ARGB, no normal array
+    CHECK(fk.normalArray == 1);    // the game's normal array is back after the draw
     volatile float four = 4.0f;
     if (std::sqrt((float)four) == 2.0f)   // vamos executes the 68060's FSQRT as a move: GL_NORMALIZE is checked on hardware
         CHECK(d && near(d->f[2], 0.7f) && near(d->f[3], 0.4f) && near(d->f[4], 0.225f) && near(d->f[5], 0.8f));
@@ -920,8 +922,9 @@ void testCpuLighting() {
         std::printf("gl_bridge_test: sqrt is broken here (vamos): the GL_NORMALIZE colour is not checked\n");
     CHECK(d && near(d->f[5], 0.8f));   // alpha: the diffuse alpha, no square root involved
     const unsigned char* c = (const unsigned char*)fk.cptr;
-    CHECK2(c && c[4] == 51 && c[5] == 26 && c[6] == 13 && c[7] == 204, c ? c[4] : -1, c ? c[6] : -1);   // N.L 0: ambient only
-    CHECK(c && c[8] == 51 && c[9] == 26 && c[10] == 13);   // N.L < 0 counts as 0
+    // MGL_UBYTE_ARGB bytes
+    CHECK2(c && c[4] == 204 && c[5] == 51 && c[6] == 26 && c[7] == 13, c ? c[4] : -1, c ? c[6] : -1);   // N.L 0: ambient only
+    CHECK(c && c[9] == 51 && c[10] == 26 && c[11] == 13);   // N.L < 0 counts as 0
     CHECK(fk_cap(GL_LIGHTING) == 1 && fk.colorArray == 0);   // put back
     CHECK(fk.color[0] == 1.0f && fk.color[1] == 0.5f && fk.color[2] == 0.25f && fk.color[3] == 0.8f);
     CHECK(glIsEnabled(GL_LIGHTING));
@@ -1168,6 +1171,146 @@ void testTextureCap() {
     GlMiniGL_SetTextureCap(1024);
 }
 
+// Evergreen's array hints: a buffer-object draw runs under the static hint with no normal array while MiniGL's
+// lighting is off (put back after); a client-memory draw never under it; new buffer data makes MiniGL forget.
+void testEvergreenHints() {
+    fresh();
+    GlMiniGL_SetEvergreenHints(true);
+    CHECK(fk.dynamicColors == 1);
+    static const float v[36] = {0};
+    static float client[36];
+    GLuint b = 0;
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    const int forgets = fk.forgets;
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    CHECK2(fk.forgets == forgets + 1, fk.forgets, forgets);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 12, (void*)0);
+    glNormalPointer(GL_FLOAT, 12, (void*)0);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK2(fk.staticAtDraw == 1 && fk.normalArrayAtDraw == 0, fk.staticAtDraw, fk.normalArrayAtDraw);
+    CHECK(fk.normalArray == 1);   // the game's normal array is back
+    const int hints = fk.hintCalls;
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK2(fk.hintCalls == hints, fk.hintCalls, hints);   // already on: no call
+    // a texcoord array in client memory: not static
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glTexCoordPointer(2, GL_FLOAT, 0, client);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(fk.staticAtDraw == 0);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    // the vertex array in client memory: not static
+    glVertexPointer(3, GL_FLOAT, 0, client);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(fk.staticAtDraw == 0);
+    glDeleteBuffers(1, &b);
+    CHECK(fk.forgets == forgets + 2);
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    GlMiniGL_SetEvergreenHints(false);
+}
+
+// Lit colours kept per buffer range: the same lighting is not computed again, a turned camera (rotation of the
+// modelview, the light set in the same frame) keeps them, new light colours or new buffer data light again, and the
+// kept colours equal what lighting every draw gives.
+void testLitCache() {
+    fresh();
+    GlMiniGL_SetCpuLighting(true);
+    // 12 vertices: positions anywhere, normals along +z and +x
+    static float vb[12 * 6];
+    for (int i = 0; i < 12; ++i) {
+        float* v = vb + i * 6;
+        v[0] = (float)i; v[1] = 0; v[2] = -5;
+        v[3] = i & 1 ? 1.0f : 0.0f; v[4] = 0; v[5] = i & 1 ? 0.0f : 1.0f;
+    }
+    GLuint b = 0;
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    glBufferData(GL_ARRAY_BUFFER, sizeof vb, vb, GL_STATIC_DRAW);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 24, (void*)0);
+    glNormalPointer(GL_FLOAT, 24, (void*)12);
+    const float dif[4] = {0.6f, 0.6f, 0.6f, 1}, amb[4] = {0.1f, 0.1f, 0.1f, 1}, sun[4] = {0, 0, 1, 0};
+    // the fake has no matrix stack: its modelview is set directly (what MiniGL answers to GL_MODELVIEW_MATRIX)
+    auto setMv = [](const float* m) { std::memcpy(fk.mv, m, sizeof fk.mv); };
+    static const float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    static const float roty90[16] = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1};   // about y, column-major
+    static const float scaley[16] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    setMv(ident);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb);
+    glLightfv(GL_LIGHT0, GL_POSITION, sun);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_LIGHTING);
+    glColor4f(1, 1, 1, 1);
+    unsigned long reused, relit;
+    GlMiniGL_LitStats(&reused, &relit);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(reused == 0 && relit == 1, reused, relit);
+    const unsigned char* c = (const unsigned char*)fk.cptr;
+    // +z normal: ambient 0.1*0.2 + diffuse 0.6*0.8 = 0.5 -> 128; +x normal: 0.02 -> 5; A R G B
+    CHECK2(c && c[0] == 255 && c[1] == 128 && c[4 + 1] == 5, c ? c[1] : -1, c ? c[5] : -1);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(reused == 1 && relit == 0, reused, relit);
+    // the camera turns 90 degrees about y and the light is set again under it: the same colours, kept
+    setMv(roty90);
+    glLightfv(GL_LIGHT0, GL_POSITION, sun);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(reused == 1 && relit == 0, reused, relit);
+    c = (const unsigned char*)fk.cptr;
+    CHECK2(c && c[1] == 128 && c[5] == 5, c ? c[1] : -1, c ? c[5] : -1);
+    // the light alone turns (not the camera): lit again, now the +x normal faces it
+    const float side[4] = {1, 0, 0, 0};
+    setMv(ident);
+    glLightfv(GL_LIGHT0, GL_POSITION, side);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(reused == 0 && relit == 1, reused, relit);
+    c = (const unsigned char*)fk.cptr;
+    CHECK2(c && c[1] == 5 && c[5] == 128, c ? c[1] : -1, c ? c[5] : -1);
+    // new light colours: lit again
+    const float dif2[4] = {0.3f, 0.3f, 0.3f, 1};
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif2);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(relit == 1, reused, relit);
+    // new buffer data: lit again
+    glBufferData(GL_ARRAY_BUFFER, sizeof vb, vb, GL_STATIC_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(relit == 1, reused, relit);
+    // overlapping ranges: A [0, 6) lit, B [0, 12) lit under another light (it rewrites A's vertices), A again under
+    // A's light: lit again, not served with B's colours
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glLightfv(GL_LIGHT0, GL_POSITION, sun);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    glLightfv(GL_LIGHT0, GL_POSITION, side);
+    GlMiniGL_LitStats(&reused, &relit);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(reused == 0 && relit == 1, reused, relit);
+    c = (const unsigned char*)fk.cptr;
+    CHECK2(c && c[1] == 5 && c[5] == 66, c ? c[1] : -1, c ? c[5] : -1);   // 0.02 ambient; +x: 0.02 + 0.3 * 0.8
+    // a non-uniform scale: not kept (lit every draw, the colour array is the shared one)
+    setMv(scaley);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    GlMiniGL_LitStats(&reused, &relit);
+    CHECK2(reused == 0 && relit == 0, reused, relit);
+    glDeleteBuffers(1, &b);
+    glDisable(GL_LIGHTING);
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    GlMiniGL_SetCpuLighting(false);
+}
+
 int main() {
     testDrawTriangles();
     testDrawStrip();
@@ -1192,6 +1335,8 @@ int main() {
     testCpuLighting();
     testCulling();
     testTextureCap();
+    testEvergreenHints();
+    testLitCache();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

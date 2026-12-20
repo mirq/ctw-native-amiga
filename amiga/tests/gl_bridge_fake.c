@@ -116,10 +116,13 @@ static void f_DrawArrays(GLcontext c, GLenum mode, GLint first, GLsizei count)
     e = ev(FK_DRAW, (long)mode, first, count);
     e->f[0] = (float)fk.capOn[cap_slot(GL_LIGHTING)];
     e->f[1] = (float)fk.colorArray;
-    if (fk.colorArray && fk.cptr && fk.ctype == GL_UNSIGNED_BYTE && fk.csize == 4) {
+    fk.normalArrayAtDraw = fk.normalArray;
+    fk.staticAtDraw = fk.staticArrays;
+    if (fk.colorArray && fk.cptr && (fk.ctype == GL_UNSIGNED_BYTE || fk.ctype == MGL_UBYTE_ARGB) && fk.csize == 4) {
         const unsigned char *p = (const unsigned char *)fk.cptr + (long)first * (fk.cstride ? fk.cstride : 4);
         int i;
-        for (i = 0; i < 4; i++) e->f[2 + i] = p[i] / 255.0f;
+        for (i = 0; i < 4; i++)   /* MGL_UBYTE_ARGB: A R G B, recorded as RGBA */
+            e->f[2 + i] = (fk.ctype == MGL_UBYTE_ARGB ? p[(i + 1) & 3] : p[i]) / 255.0f;
     }
 }
 static void f_Color4f(GLcontext c, GLfloat r, GLfloat g, GLfloat b, GLfloat a)
@@ -149,8 +152,18 @@ static void f_ColorPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLv
 {
     (void)c; fk.csize = s; fk.ctype = t; fk.cstride = st; fk.cptr = p;
 }
-static void f_EnableClientState(GLcontext c, GLenum a) { (void)c; if (a == GL_COLOR_ARRAY) fk.colorArray = 1; }
-static void f_DisableClientState(GLcontext c, GLenum a) { (void)c; if (a == GL_COLOR_ARRAY) fk.colorArray = 0; }
+static void f_EnableClientState(GLcontext c, GLenum a)
+{
+    (void)c;
+    if (a == GL_COLOR_ARRAY) fk.colorArray = 1;
+    if (a == GL_NORMAL_ARRAY) fk.normalArray = 1;
+}
+static void f_DisableClientState(GLcontext c, GLenum a)
+{
+    (void)c;
+    if (a == GL_COLOR_ARRAY) fk.colorArray = 0;
+    if (a == GL_NORMAL_ARRAY) fk.normalArray = 0;
+}
 static void f_Lightfv(GLcontext c, GLenum l, GLenum p, const GLfloat *v) { (void)c; (void)l; (void)p; (void)v; fk.lightfvCalls++; }
 static void f_LightModelfv(GLcontext c, GLenum p, const GLfloat *v) { (void)c; (void)p; (void)v; fk.lightModelfvCalls++; }
 static void f_TexCoordPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)s; (void)t; (void)st; fk.tptr = p; }
@@ -210,6 +223,15 @@ static void f_TexEnvi(GLcontext c, GLenum t, GLenum p, GLint v)
 {
     (void)c; (void)t; (void)p;
     fk.texEnv[fk.activeUnit & 1] = (unsigned)v;
+}
+static void f_Hint(GLcontext c, GLenum t, GLenum m)
+{
+    (void)c;
+    fk.hintCalls++;
+    if (t == 0x52474c01UL) fk.staticArrays = m == GL_NICEST;   /* Evergreen's static array hint */
+    if (t == 0x52474c01UL && m == GL_FASTEST) fk.forgets++;
+    if (t == 0x52474c05UL) fk.dynamicColors = m == GL_NICEST;
+    fk.staticAtLastHint = fk.staticArrays;
 }
 static void f_PixelStorei(GLcontext c, GLenum p, GLint v)
 {
@@ -328,6 +350,7 @@ void fk_install(void)
     g_table.GLTexParameteri = f_TexParameteri;
     g_table.GLTexEnvi = f_TexEnvi;
     g_table.GLPixelStorei = f_PixelStorei;
+    g_table.GLHint = f_Hint;
     g_table.GLBlendFunc = f_BlendFunc;
     g_table.GLAlphaFunc = f_AlphaFunc;
     g_table.GLDepthFunc = f_DepthFunc;

@@ -51,6 +51,9 @@ typedef struct {
     const void *cptr;      /* glColorPointer */
     int csize; unsigned ctype; int cstride;
     int colorArray;        /* GL_COLOR_ARRAY enabled */
+    int normalArray;       /* GL_NORMAL_ARRAY enabled */
+    int normalArrayAtDraw; /* ... at the last glDrawArrays */
+    int hintCalls, staticArrays, dynamicColors, forgets, staticAtLastHint, staticAtDraw;   /* Evergreen hints */
     int lightfvCalls, lightModelfvCalls;
 } FkState;
 extern FkState fk;

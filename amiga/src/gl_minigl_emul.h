@@ -26,8 +26,15 @@ bool GlMiniGL_CpuLighting();
 void GlMiniGL_SetCulling(bool on);
 // The texture size cap (CTW_TEXMAX, default 1024; 0 = off): larger level-0 uploads are halved until they fit.
 void GlMiniGL_SetTextureCap(int texels);
+// Evergreen minigl68k's array hints: buffer-object draws resident in VRAM, colours streamed, normal arrays off
+// while MiniGL's lighting is (host_amiga turns it on with the Evergreen library).
+void GlMiniGL_SetEvergreenHints(bool on);
+// Seconds in texture uploads, buffer uploads, glDrawArrays and glBegin..glEnd since the last call.
+void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im);
+// Lit buffer ranges served from the kept colours, and lit again, since the last call.
+void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);
 // glDrawArrays calls that reached MiniGL (after culling) and their vertices, since the last call.
-void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts);
+void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts, unsigned long* imBlocks, unsigned long* imVerts);
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);
 
 // Texture names handed out by MiniGL (its limit is 2047 live names): live now, the highest count seen, and how many
@@ -46,6 +53,7 @@ struct MglExtra {
     void (*LightModelf)(unsigned int pname, float param);
     void (*ArrayElement)(int index);
     void (*ColorPointer)(int size, unsigned int type, int stride, const void* pointer);
+    void (*Hint)(unsigned int target, unsigned int mode);
 };
 extern MglExtra g_mglx;
 
@@ -55,6 +63,11 @@ extern MglExtra g_mglx;
 enum {
     kMglMaxVertices = 4096,
     kMglMaxTextureSize = 2048,
+    kMglUbyteArgb = 0x7019,
+    // Evergreen minigl68k's array hints (r200_egarrays.c): under the static one an array span is copied into VRAM
+    // once, keyed by its address; GL_FASTEST forgets every key. Dynamic colours (CTW's addition) stay streamed.
+    kEgHintStaticArrays = 0x52474c01,
+    kEgHintDynamicColors = 0x52474c05,              // MGL_UBYTE_ARGB: colour array of A R G B bytes
     kMglUnsignedShort565 = 0x701A,       // MGL_UNSIGNED_SHORT_5_6_5: R5 G6 B5
     kMglUnsignedShortArgb4444 = 0x701B,  // MGL_UNSIGNED_SHORT_4_4_4_4: A4 R4 G4 B4 (r200_texture.c ConvertPixel),
                                          // NOT GL's R4 G4 B4 A4

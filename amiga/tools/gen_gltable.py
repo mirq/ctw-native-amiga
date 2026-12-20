@@ -122,6 +122,7 @@ EXTRAS = [
     ('LightModelf', 'glLightModelf', ['unsigned int', 'float']),
     ('ArrayElement', 'glArrayElement', ['int']),
     ('ColorPointer', 'glColorPointer', ['int', 'unsigned int', 'int', 'const void *']),
+    ('Hint', 'glHint', ['unsigned int', 'unsigned int']),
 ]
 
 

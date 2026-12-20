@@ -21,6 +21,7 @@
 // Nothing here allocates per frame: buffers and the upload scratch grow only when data is loaded.
 // Nothing here includes MiniGL's headers (they clash with glad's); MiniGL is reached through the thunks.
 #include "gl_minigl_emul.h"
+#include <time.h>
 #include <glad/gl.h>
 #include <cmath>
 #include <cstdint>
@@ -52,6 +53,22 @@ constexpr int kUnits = 2;          // MiniGL's texture units
 constexpr int kMaxTex = 4096;      // names tracked (MiniGL's MAX_TEXTURES is 2048)
 constexpr int kMaxAttribDepth = 16;
 constexpr GLenum kGlTexture0 = 0x84C0;
+
+// ------------------------------------------------------------------------------------------ time in the bridge
+// Seconds spent in texture uploads, buffer uploads, glDrawArrays and glBegin..glEnd (GlMiniGL_TimeStats): where a
+// frame goes on the real machine. timer.device per call (microseconds): only around calls a frame has dozens of.
+double g_tTex = 0, g_tBuf = 0, g_tDraw = 0, g_tIm = 0, g_tImStart = 0;
+double nowSec() {   // CLOCK_MONOTONIC: timer.device's microsecond counter (as amiga_os.cpp's OS_TimeAccurate)
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+struct Timed {
+    double& acc;
+    double t0;
+    explicit Timed(double& a) : acc(a), t0(nowSec()) {}
+    ~Timed() { acc += nowSec() - t0; }
+};
 
 struct TexInfo { uint16_t w, h, minF, magF, wrapS, wrapT; uint8_t shift; };   // w, h: the game's level 0 size
 
@@ -250,7 +267,10 @@ void imFlush() {
     if (g_im.keep != kKeepNone) imPutBackAttributes();
 }
 
+unsigned long g_imVerts = 0, g_imBlocks = 0;   // immediate-mode vertices and Begin blocks (GlMiniGL_DrawStats)
+
 inline void imAdd(float x, float y, float z) {
+    ++g_imVerts;
     if (!g_im.in) {   // outside Begin: MiniGL flags the error
         r.Vertex3f(x, y, z);
         return;
@@ -278,6 +298,8 @@ inline void imAdd(float x, float y, float z) {
 }
 
 void GLAD_API_PTR w_Begin(GLenum mode) {
+    ++g_imBlocks;
+    g_tImStart = nowSec();
     const bool lit = litPrepare();   // colour per vertex: the current colour may change inside the block
     imSetup(mode);
     g_im.lit = lit;
@@ -287,6 +309,7 @@ void GLAD_API_PTR w_Begin(GLenum mode) {
 void GLAD_API_PTR w_End() {
     g_im.in = false;
     r.End();
+    g_tIm += nowSec() - g_tImStart;
     if (g_im.lit) {
         g_im.lit = false;
         r.Enable(GL_LIGHTING);
@@ -304,6 +327,8 @@ void GLAD_API_PTR w_Vertex2s(GLshort x, GLshort y) { imAdd((GLfloat)x, (GLfloat)
 // and a buffer deleted while an array still uses it is orphaned (kept until the array is pointed elsewhere).
 struct Buf { unsigned char* data = nullptr; size_t size = 0; bool used = false; };
 void cullForget(GLuint buf);   // frustum culling, below: a buffer's kept boxes are dropped when its data changes
+void litForget(GLuint buf);    // lighting on the CPU, below: a buffer's lit colours likewise
+void egForget();               // Evergreen's resident array copies, below: all forgotten when buffer data changes
 std::vector<Buf> g_bufs;   // index = name; [0] unused. Grows only in glGenBuffers (load time).
 std::vector<unsigned char*> g_orphans;
 GLuint g_arrayBuffer = 0;
@@ -354,6 +379,8 @@ void GLAD_API_PTR w_DeleteBuffers(GLsizei n, const GLuint* names) {
         Buf* b = bufOf(names[i]);
         if (!b) continue;
         cullForget(names[i]);
+        litForget(names[i]);
+        egForget();
         bool referenced = false;
         for (ArrayState* a : {&g_vArr, &g_nArr, &g_tArr})
             if (a->buf == names[i]) {   // MiniGL keeps its pointer: it stays valid, owned by the orphan list
@@ -373,9 +400,12 @@ void GLAD_API_PTR w_BindBuffer(GLenum target, GLuint name) {
 }
 void GLAD_API_PTR w_BufferData(GLenum target, GLsizeiptr size, const void* data, GLenum) {
     if (target != GL_ARRAY_BUFFER) return;
+    Timed timed(g_tBuf);
     Buf* b = bufOf(g_arrayBuffer);
     if (!b || size < 0) return;
     cullForget(g_arrayBuffer);   // new contents: the boxes of its ranges are measured again
+    litForget(g_arrayBuffer);
+    egForget();
     if (!b->data || b->size != (size_t)size) {
         unsigned char* old = b->data;
         b->data = size ? (unsigned char*)std::malloc((size_t)size) : nullptr;
@@ -627,6 +657,92 @@ void litVertex(const float* n, const float* color, float out[4]) {
 
 inline unsigned char toByte(float v) { return (unsigned char)(v * 255.0f + 0.5f); }
 
+// Lit colours kept per buffer range (features/lit-cache). For a normal matrix M = s * R (a rotation and a uniform
+// scale, as the game's modelviews are), the diffuse term of a vertex depends only on n and K = M^T L (divided by s
+// under GL_NORMALIZE, times GL_RESCALE_NORMAL's factor else): a camera that turns turns the normals and the light
+// together. So a static range is lit once and lit again only when K, the light colours, the scene ambient or the
+// material move by more than kLitTol (about 0.4 of a colour step per light).
+const float kLitTol = 1e-3f;
+const int kLitKey = 3 * 3 * kLights + 3 + 8 + 2;   // K, la, ld per light; scene ambient; ca, cd; count, normalize
+// A range's colours are valid while its buffer's generation and epoch are the ones it was lit at, the normal array
+// has the same offset and stride, and the key is within kLitTol. The epoch moves when a range of the buffer is lit
+// under another key than the buffer's last one: ranges that overlap it may hold that range's colours now.
+struct LitRange { uint32_t gen = 0xffffffffu, epoch = 0; uintptr_t off = 0; GLsizei stride = 0; float key[kLitKey]; };
+struct LitBuf { uint32_t epoch = 0; float key[kLitKey]; bool keyed = false; };
+std::unordered_map<uint64_t, LitRange> g_litRanges;
+std::vector<std::vector<unsigned char>> g_litStore;   // per buffer name: lit A R G B per vertex index
+std::vector<uint32_t> g_litGen;                       // per buffer name: bumped when its data changes
+std::vector<LitBuf> g_litBuf;                         // per buffer name: the epoch and the last key lit
+
+void litForget(GLuint buf) {
+    if (buf >= g_litGen.size()) g_litGen.resize((size_t)buf + 1, 0);
+    ++g_litGen[buf];
+    if (buf < g_litStore.size()) std::vector<unsigned char>().swap(g_litStore[buf]);
+}
+
+bool litKeyNear(const float* a, const float* b) {
+    for (int k = 0; k < kLitKey; ++k)
+        if (std::fabs(a[k] - b[k]) > kLitTol) return false;
+    return true;
+}
+
+// The key of the current lighting for one draw; false when M is not a rotation times a uniform scale.
+bool litKey(const float* color, float* key, float K[kLights][3]) {
+    const float* M = g_lit.nm;   // row-major
+    float len2[3];
+    for (int c = 0; c < 3; ++c) len2[c] = M[c] * M[c] + M[3 + c] * M[3 + c] + M[6 + c] * M[6 + c];
+    const float d01 = M[0] * M[1] + M[3] * M[4] + M[6] * M[7], d02 = M[0] * M[2] + M[3] * M[5] + M[6] * M[8];
+    const float d12 = M[1] * M[2] + M[4] * M[5] + M[7] * M[8];
+    const float tol = 1e-4f * len2[0];
+    if (std::fabs(len2[1] - len2[0]) > tol || std::fabs(len2[2] - len2[0]) > tol || std::fabs(d01) > tol ||
+        std::fabs(d02) > tol || std::fabs(d12) > tol || len2[0] <= 0.0f)
+        return false;
+    const float f = g_lit.normalize ? 1.0f / std::sqrt(len2[0]) : g_lit.scale;
+    const float* ca;
+    const float* cd;
+    litMaterial(color, ca, cd);
+    int k = 0;
+    for (int i = 0; i < kLights; ++i) {
+        if (i < g_lit.count) {
+            const float* L = g_lit.L[i];   // n_eye . L = (M n) . L = n . (M^T L)
+            for (int c = 0; c < 3; ++c) K[i][c] = (M[c] * L[0] + M[3 + c] * L[1] + M[6 + c] * L[2]) * f;
+        } else {
+            K[i][0] = K[i][1] = K[i][2] = 0.0f;
+        }
+        for (int c = 0; c < 3; ++c) key[k++] = K[i][c];
+        for (int c = 0; c < 3; ++c) key[k++] = i < g_lit.count ? g_lit.la[i][c] : 0.0f;
+        for (int c = 0; c < 3; ++c) key[k++] = i < g_lit.count ? g_lit.ld[i][c] : 0.0f;
+    }
+    for (int c = 0; c < 3; ++c) key[k++] = g_lit.sceneAmb[c];
+    for (int c = 0; c < 4; ++c) key[k++] = ca[c];
+    for (int c = 0; c < 4; ++c) key[k++] = cd[c];
+    key[k++] = (float)g_lit.count;
+    key[k++] = g_lit.normalize ? 1.0f : 0.0f;
+    return true;
+}
+
+// litVertex through the key: the same arithmetic with M applied to L instead of n.
+void litVertexK(const float* n, const float K[kLights][3], const float* color, unsigned char* o) {
+    const float* ca;
+    const float* cd;
+    litMaterial(color, ca, cd);
+    float inv = 1.0f;
+    if (g_lit.normalize) {
+        const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        inv = l > 0 ? 1.0f / l : 0.0f;
+    }
+    float c[3];
+    for (int k = 0; k < 3; ++k) c[k] = g_lit.sceneAmb[k] * ca[k];
+    for (int i = 0; i < g_lit.count; ++i) {
+        float d = (n[0] * K[i][0] + n[1] * K[i][1] + n[2] * K[i][2]) * inv;
+        if (d < 0) d = 0;
+        for (int k = 0; k < 3; ++k) c[k] += g_lit.la[i][k] * ca[k] + d * g_lit.ld[i][k] * cd[k];
+    }
+    o[0] = toByte(clamp01(cd[3])); o[1] = toByte(clamp01(c[0])); o[2] = toByte(clamp01(c[1])); o[3] = toByte(clamp01(c[2]));
+}
+
+unsigned long g_litReused = 0, g_litRelit = 0;   // ranges served from the cache / lit (GlMiniGL_LitStats)
+
 // A lit glDrawArrays: the lit colours of [first, first + count) as a colour array, MiniGL's lighting off for the draw.
 // False when the draw is not lit here (the caller draws as usual).
 bool litArrays(GLint first, GLsizei count) {
@@ -637,23 +753,59 @@ bool litArrays(GLint first, GLsizei count) {
     if (g_lit.normalArray && !perVertex) return false;
     if (!litPrepare()) return false;
     const size_t end = (size_t)first + (size_t)count;
-    if (g_lit.colors.size() < end * 4) g_lit.colors.resize(end * 4);
-    unsigned char* out = g_lit.colors.data();
     const size_t step = perVertex ? (g_nArr.stride ? (size_t)g_nArr.stride : 3 * sizeof(float)) : 0;
-    float c[4];
-    if (!perVertex) litVertex(g.normal, g.color, c);   // one normal for every vertex
-    for (size_t i = (size_t)first; i < end; ++i) {
-        if (perVertex) litVertex((const float*)((const unsigned char*)np + i * step), g.color, c);
-        unsigned char* o = out + i * 4;
-        o[0] = toByte(c[0]); o[1] = toByte(c[1]); o[2] = toByte(c[2]); o[3] = toByte(c[3]);
+    unsigned char* out = nullptr;
+    float key[kLitKey], K[kLights][3];
+    if (perVertex && g_nArr.buf && litKey(g.color, key, K)) {   // a buffer object's range: kept between draws
+        const GLuint buf = g_nArr.buf;
+        if (buf >= g_litStore.size()) g_litStore.resize((size_t)buf + 1);
+        if (buf >= g_litGen.size()) g_litGen.resize((size_t)buf + 1, 0);
+        if (buf >= g_litBuf.size()) g_litBuf.resize((size_t)buf + 1);
+        std::vector<unsigned char>& store = g_litStore[buf];
+        if (store.size() < end * 4) store.resize(end * 4);   // grows at load (new ranges), kept
+        out = store.data();
+        LitBuf& lb = g_litBuf[buf];
+        LitRange& lr = g_litRanges[((uint64_t)buf << 48) | ((uint64_t)first << 24) | (uint64_t)count];
+        if (lr.gen == g_litGen[buf] && lr.epoch == lb.epoch && lr.off == g_nArr.off && lr.stride == g_nArr.stride &&
+            litKeyNear(lr.key, key)) {
+            ++g_litReused;
+        } else {
+            ++g_litRelit;
+            for (size_t i = (size_t)first; i < end; ++i)
+                litVertexK((const float*)((const unsigned char*)np + i * step), K, g.color, out + i * 4);
+            if (!lb.keyed || !litKeyNear(lb.key, key)) {   // another key in this buffer: overlapping ranges are stale
+                ++lb.epoch;
+                std::memcpy(lb.key, key, sizeof key);
+                lb.keyed = true;
+            }
+            lr.gen = g_litGen[buf];
+            lr.epoch = lb.epoch;
+            lr.off = g_nArr.off;
+            lr.stride = g_nArr.stride;
+            std::memcpy(lr.key, key, sizeof key);
+        }
+    } else {
+        if (g_lit.colors.size() < end * 4) g_lit.colors.resize(end * 4);
+        out = g_lit.colors.data();
+        float c[4];
+        if (!perVertex) litVertex(g.normal, g.color, c);   // one normal for every vertex
+        for (size_t i = (size_t)first; i < end; ++i) {
+            if (perVertex) litVertex((const float*)((const unsigned char*)np + i * step), g.color, c);
+            unsigned char* o = out + i * 4;   // MGL_UBYTE_ARGB: A R G B bytes
+            o[0] = toByte(c[3]); o[1] = toByte(c[0]); o[2] = toByte(c[1]); o[3] = toByte(c[2]);
+        }
     }
     r.Disable(GL_LIGHTING);
-    g_mglx.ColorPointer(4, GL_UNSIGNED_BYTE, 0, out);
+    // MiniGL's fast vertex fetch (r200_geometry.c FetchArrayVertex) takes packed ARGB colours and no normal array;
+    // the generic one reads every component through a call. Lit here, MiniGL needs no normals.
+    g_mglx.ColorPointer(4, kMglUbyteArgb, 0, out);
     r.EnableClientState(GL_COLOR_ARRAY);
+    if (g_lit.normalArray) r.DisableClientState(GL_NORMAL_ARRAY);
     return true;
 }
 void litArraysDone() {
     r.DisableClientState(GL_COLOR_ARRAY);
+    if (g_lit.normalArray) r.EnableClientState(GL_NORMAL_ARRAY);
     r.Enable(GL_LIGHTING);
     r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);   // the colour array leaves the current colour undefined
 }
@@ -681,13 +833,52 @@ void GLAD_API_PTR w_LightModelfv(GLenum pname, const GLfloat* p) {
     if (pname == GL_LIGHT_MODEL_AMBIENT) std::memcpy(g_lit.sceneAmb, p, sizeof g_lit.sceneAmb);
     else if (pname == GL_LIGHT_MODEL_TWO_SIDE) g_lit.twoSide = p[0] != 0.0f;
 }
+bool g_texArrayOn = false;   // GL_TEXTURE_COORD_ARRAY (unit 0; the game uses no other client unit)
+
 void GLAD_API_PTR w_EnableClientState(GLenum a) {
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = true;
+    if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = true;
     r.EnableClientState(a);
 }
 void GLAD_API_PTR w_DisableClientState(GLenum a) {
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = false;
+    if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = false;
     r.DisableClientState(a);
+}
+
+// Evergreen minigl68k (GlMiniGL_SetEvergreenHints): its fast array path (r200_egarrays.c EgArraysDraw) refuses a
+// draw with an enabled normal array (or GL lighting, which the bridge does on the CPU there), and under its static
+// hint keeps array spans resident in VRAM instead of copying them each draw. A draw whose arrays all live in
+// buffer objects is static: the bridge's copies only change in glBufferData / glDeleteBuffers, which make MiniGL
+// forget every key (eg_forget). Client-memory arrays are rewritten by the game and are never static.
+bool g_egHints = false;
+bool g_egStaticOn = false;
+
+void egForget() {
+    if (g_egHints) g_mglx.Hint(kEgHintStaticArrays, GL_FASTEST);
+    g_egStaticOn = false;   // GL_FASTEST also ends the static hint
+}
+
+bool egStatic() { return g_egHints && g_vArr.buf && (!g_texArrayOn || g_tArr.buf); }
+
+// Around a draw: the static hint for buffer-object arrays, and no normal array while MiniGL's lighting is off
+// (its fast path refuses one; the game uses no texgen, the only other reader of normals). Returns whether the
+// normal array was switched off (put back by egDrawDone).
+bool egDrawBegin(bool lit) {
+    if (!g_egHints) return false;
+    const bool st = egStatic();
+    if (st != g_egStaticOn) {
+        g_mglx.Hint(kEgHintStaticArrays, st ? GL_NICEST : GL_DONT_CARE);
+        g_egStaticOn = st;
+    }
+    if (!lit && g_lit.normalArray && !r.IsEnabled(GL_LIGHTING)) {
+        r.DisableClientState(GL_NORMAL_ARRAY);
+        return true;
+    }
+    return false;
+}
+void egDrawDone(bool normalsOff) {
+    if (normalsOff) r.EnableClientState(GL_NORMAL_ARRAY);
 }
 
 // ------------------------------------------------------------------------------------------ DrawArrays split
@@ -717,11 +908,14 @@ void drawArraysSplit(GLenum mode, GLint first, GLsizei count);
 unsigned long g_drawCalls = 0, g_drawVerts = 0;   // glDrawArrays that reach MiniGL (GlMiniGL_DrawStats)
 
 void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
+    Timed timed(g_tDraw);
     if (cullDraw(mode, first, count)) return;
     ++g_drawCalls;
     g_drawVerts += count > 0 ? (unsigned long)count : 0;
     const bool lit = litArrays(first, count);
+    const bool normalsOff = egDrawBegin(lit);
     drawArraysSplit(mode, first, count);
+    egDrawDone(normalsOff);
     if (lit) litArraysDone();
 }
 
@@ -1055,6 +1249,7 @@ void uploadLevel(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, G
 
 void GLAD_API_PTR w_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border,
                                GLenum format, GLenum type, const void* pixels) {
+    Timed timed(g_tTex);
     bool repacked;
     if (!prepareUpload(w, h, format, &type, &pixels, &repacked)) return;
     uploadLevel(target, level, ifmt, w, h, border, format, type, pixels, repacked);
@@ -1075,6 +1270,7 @@ void GLAD_API_PTR w_TexSubImage2D(GLenum target, GLint level, GLint x, GLint y, 
 }
 void GLAD_API_PTR w_CompressedTexImage2D(GLenum target, GLint level, GLenum format, GLsizei w, GLsizei h, GLint border,
                                          GLsizei size, const void* data) {
+    Timed timed(g_tTex);
     // validate before anything grows: format, size, the data MiniGL cannot take
     if (!data || border != 0 || !validSize(w, h)) return;
     const size_t need = GlMiniGL_DxtBytes(format, w, h);
@@ -1444,10 +1640,26 @@ void GlMiniGL_Shutdown() {
 void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
 void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
 void GlMiniGL_SetTextureCap(int texels) { g_texMax = texels; }
-void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts) {
+void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im) {
+    *tex = g_tTex; *buf = g_tBuf; *draw = g_tDraw; *im = g_tIm;
+    g_tTex = g_tBuf = g_tDraw = g_tIm = 0;
+}
+void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit) {
+    *reused = g_litReused;
+    *relit = g_litRelit;
+    g_litReused = g_litRelit = 0;
+}
+void GlMiniGL_SetEvergreenHints(bool on) {
+    g_egHints = on;
+    g_egStaticOn = false;
+    if (on) g_mglx.Hint(kEgHintDynamicColors, GL_NICEST);   // the CPU-lit colours are rewritten every draw
+}
+void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts, unsigned long* imBlocks, unsigned long* imVerts) {
     *calls = g_drawCalls;
     *verts = g_drawVerts;
-    g_drawCalls = g_drawVerts = 0;
+    *imBlocks = g_imBlocks;
+    *imVerts = g_imVerts;
+    g_drawCalls = g_drawVerts = g_imBlocks = g_imVerts = 0;
 }
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled) { *drawn = g_cull.drawn; *culled = g_cull.culled; }
 bool GlMiniGL_CpuLighting() { return g_lit.cpu; }
@@ -1520,6 +1732,11 @@ void GlMiniGL_Install() {
     if (const char* e = getenv("CTW_CULL")) g_cull.on = std::strcmp(e, "0") != 0;
     g_texMax = 1024;
     if (const char* e = getenv("CTW_TEXMAX")) g_texMax = std::atoi(e);
+    g_egHints = g_egStaticOn = g_texArrayOn = false;   // the host turns the hints on for the Evergreen library
+    g_litRanges.clear();
+    g_litStore.clear();
+    g_litGen.clear();
+    g_litBuf.clear();
 
     glad_glBegin = w_Begin;
     glad_glEnd = w_End;

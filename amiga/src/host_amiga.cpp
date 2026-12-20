@@ -42,12 +42,16 @@
 
 void GlMiniGL_Install();   // gl_minigl_emul.cpp: the GL table over MiniGL; call after mglCreateContext
 void GlMiniGL_SetCpuLighting(bool on);   // gl_minigl_emul.cpp: GL lighting computed by the bridge
+void GlMiniGL_SetEvergreenHints(bool on);   // gl_minigl_emul.cpp: Evergreen's resident arrays
+void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);   // gl_minigl_emul.cpp
+void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im);   // gl_minigl_emul.cpp
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);   // gl_minigl_emul.cpp
 void GlMiniGL_Shutdown();  // gl_minigl_emul.cpp: frees the bridge buffers; before mglDeleteContext
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);  // gl_minigl_emul.cpp
 unsigned long GlMiniGL_TextureBytes(unsigned* largestW, unsigned* largestH);  // gl_minigl_emul.cpp
 unsigned GlMiniGL_LiveTextures();  // gl_minigl_emul.cpp
-void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts);  // gl_minigl_emul.cpp
+void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts, unsigned long* imBlocks,
+                        unsigned long* imVerts);  // gl_minigl_emul.cpp
 void AudioAhi_CloseAll();  // audio_ahi.cpp: closes the AHI device if the game left it open (it never calls Audio_Shutdown)
 
 struct IntuitionBase* IntuitionBase = nullptr;
@@ -238,6 +242,10 @@ bool Host_Init(const char* title, int w, int h) {
         if (const char* e = envOrNull("CTW_CPULIGHT")) cpu = strcmp(e, "0") != 0;
         GlMiniGL_SetCpuLighting(cpu);
         if (cpu) printf("Host_Init: GL lighting computed on the CPU (%s)\n", id ? id : "forced");
+        // and its array hints: buffer-object draws resident in VRAM (features/eg-static-arrays). CTW_EGHINTS=0: off.
+        bool hints = id && strstr(id, "Evergreen");
+        if (const char* e = envOrNull("CTW_EGHINTS")) hints = strcmp(e, "0") != 0;
+        GlMiniGL_SetEvergreenHints(hints);
     }
 
     g_win = (struct Window*)mglGetInputWindowHandle();
@@ -378,18 +386,30 @@ void Host_SetVSync(bool on) {
 
 unsigned OS_ScreenGetWidth() { return (unsigned)g_hostWidth; }
 unsigned OS_ScreenGetHeight() { return (unsigned)g_hostHeight; }
+static double g_swapTime = 0;   // seconds in mglSwitchDisplay (the 10 s report)
 void OS_ScreenSwapBuffers() {
+    const double s0 = OS_TimeAccurate();
     if (g_context) mglSwitchDisplay();
+    g_swapTime += OS_TimeAccurate() - s0;
     // every 10 s, the heap and the free fast memory, so a run that runs out of memory shows where it went
     static double nextReport = 10.0, lastReport = 0.0;
     static unsigned long frames = 0;
     ++frames;
     const double now = OS_TimeAccurate();
     if (now >= nextReport) {
-        unsigned long calls = 0, verts = 0;
-        GlMiniGL_DrawStats(&calls, &verts);
-        std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays, %lu vertices\n",
-                     now, frames, now - lastReport, frames / (now - lastReport), calls / frames, verts / frames);
+        unsigned long calls = 0, verts = 0, blocks = 0, imVerts = 0;
+        GlMiniGL_DrawStats(&calls, &verts, &blocks, &imVerts);
+        unsigned long reused = 0, relit = 0;
+        GlMiniGL_LitStats(&reused, &relit);
+        double tTex, tBuf, tDraw, tIm;
+        GlMiniGL_TimeStats(&tTex, &tBuf, &tDraw, &tIm);
+        std::fprintf(stderr, "[%.0f s] in the GL bridge: textures %.1f s, buffers %.1f s, glDrawArrays %.1f s, "
+                     "glBegin..End %.1f s, swaps %.1f s\n", now, tTex, tBuf, tDraw, tIm, g_swapTime);
+        g_swapTime = 0;
+        std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
+                     "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,
+                     frames / (now - lastReport), calls / frames, verts / frames, blocks / frames, imVerts / frames,
+                     reused, relit);
         frames = 0;
         lastReport = now;
         nextReport = now + 10.0;

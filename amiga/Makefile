@@ -103,7 +103,7 @@ AUDIO_OBJ  := $(patsubst %,$(BUILD)/amiga/%.o,$(AUDIO_SRC))
 
 TESTS := mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label gamefs_index amiga_malloc
 
-.PHONY: all headless game dist hosttest ahitone test link-check clean
+.PHONY: all headless game dist hosttest drawbench ahitone test link-check clean
 all: $(BUILD)/libctw_engine.a $(BUILD)/libctw_gameplay.a $(BUILD)/GTACTW-headless
 headless: $(BUILD)/GTACTW-headless
 
@@ -168,6 +168,13 @@ $(BUILD)/tests/amiga_malloc: tests/amiga_malloc_test.cpp $(BUILD)/tests/amiga_ma
 $(BUILD)/tests/amiga_keys: tests/amiga_keys_test.cpp src/amiga_keys.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Isrc $(filter %.cpp,$^) -o $@
+
+# drawbench: the world draw (VBO, lighting, texture) through the bridge and minigl68k, timed on the real machine
+drawbench: $(BUILD)/drawbench
+$(BUILD)/drawbench: $(BUILD)/amiga/tests/drawbench.cpp.o $(PLATFORM_OBJ) $(STACK_OBJ) \
+                    $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.cpp) $(GLBRIDGE_OBJ) \
+                    $(MGLCLIENT_OBJ) $(BUILD)/libctw_engine.a
+	$(CXX) $(LDFLAGS) $(STACK_LD) $^ -o $@
 
 # ahitone: the AHI backend's hardware test (two open/play/close cycles, allocations and file reads in both tasks).
 # Run it on the real machine: exit 0 = pass.
