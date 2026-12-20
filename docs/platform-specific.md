@@ -86,6 +86,12 @@ library loads but its init fails (`Radeon9200.chip` is not resident), so `OpenLi
   off): the renderer issues every draw of every loaded block, and 14 of 15 lie outside the view; each still made
   ~7 state calls into MiniGL before the bridge dropped it. Each draw's box is kept from upload; the test is the
   bridge's (wholly outside one clip plane). The PC leaves it off.
+- **glBegin blocks are merged in the GL bridge** (`CTW_MERGE=0` off; features/render-perf step 6): a batched block
+  is held back at glEnd and joins the next one when nothing between them reaches MiniGL; the state the game
+  switches around blocks (texturing, blending, depth mask, culling, alpha/depth test, unit 0's binding) is deferred
+  until something needs it. Every generated thunk except the pure queries calls `MglBridge_Touch()` first; host code
+  that calls MiniGL itself must call `GlMiniGL_Sync()` before (the display swap does). The fake driver of
+  gl_bridge_test needs every MiniGL entry the bridge or a test reaches (it had no glTranslatef).
 - **No emulator has the Radeon**: the renderer and the display host run only on the real machine. The workspace
   rule "FS-UAE run on 68000 and 68020 configs" cannot apply to this program (68060 + FPU + 256 MB + RTG only).
 

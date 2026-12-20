@@ -54,6 +54,9 @@ void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts);   // gl_minigl_
 unsigned long GlMiniGL_ImLitVertices();                         // gl_minigl_emul.cpp
 void GlMiniGL_SetGpuLighting(bool on);                             // gl_minigl_emul.cpp
 void GlMiniGL_SetTiming(bool on);                                  // gl_minigl_emul.cpp
+void GlMiniGL_SetBlockMerging(bool on);                            // gl_minigl_emul.cpp
+void GlMiniGL_Sync();
+unsigned long GlMiniGL_MergedBlocks();
 bool GlMiniGL_GpuLighting();
 void GlMiniGL_GpuLitStats(unsigned long* drawn, unsigned long* dropped, unsigned long why[4]);
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw,
@@ -277,6 +280,10 @@ bool Host_Init(const char* title, int w, int h) {
     prof::g_on = true;
     if (const char* e = envOrNull("CTW_PROF")) prof::g_on = strcmp(e, "0") != 0;
     GlMiniGL_SetTiming(prof::g_on);   // (and the GL bridge's own timers: every clock read also wakes the sampler)
+    // consecutive glBegin blocks as one MiniGL draw, the state switched around them deferred (features/render-perf
+    // step 6). CTW_MERGE=0: off.
+    GlMiniGL_SetBlockMerging(true);
+    if (const char* e = envOrNull("CTW_MERGE")) GlMiniGL_SetBlockMerging(strcmp(e, "0") != 0);
     if (prof::g_on) {   // one mark's own cost: the report's sections each carry one per call
         const double t0 = OS_TimeAccurate();
         for (int i = 0; i < 1000; ++i) (void)OS_TimeAccurate();
@@ -449,6 +456,7 @@ static void reportSections(double now, unsigned long frames) {
 }
 void OS_ScreenSwapBuffers() {
     const double s0 = OS_TimeAccurate();
+    GlMiniGL_Sync();   // (a held-back glBegin block is drawn before the frame goes out)
     if (g_context) mglSwitchDisplay();
     g_swapTime += OS_TimeAccurate() - s0;
     // every 10 s, the heap and the free fast memory, so a run that runs out of memory shows where it went
@@ -482,9 +490,9 @@ void OS_ScreenSwapBuffers() {
                          gpuD, gpuX, why[0], why[1], why[2], why[3], GlMiniGL_ImLitVertices());
         }
         std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
-                     "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,
-                     frames / (now - lastReport), calls / frames, verts / frames, blocks / frames, imVerts / frames,
-                     reused, relit);
+                     "glBegin (%lu vertices, %lu merged into the one before); lit ranges kept %lu, lit again %lu\n",
+                     now, frames, now - lastReport, frames / (now - lastReport), calls / frames, verts / frames,
+                     blocks / frames, imVerts / frames, GlMiniGL_MergedBlocks() / frames, reused, relit);
         reportSections(now, frames);
         frames = 0;
         lastReport = now;

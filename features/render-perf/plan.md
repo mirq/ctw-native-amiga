@@ -132,6 +132,65 @@ Not done (measured, for the next steps): a lit 3-vertex draw costs 0.42 ms in dr
 draw with a full state capture after the texture and blend changes between them): merging consecutive blocks
 that no state change separates would remove most of them.
 
+## Step 6 (plan): consecutive glBegin blocks as one MiniGL draw (amiga/src/gl_minigl_emul.cpp, tools/gen_gltable.py)
+
+A batched block (imBatchDraw) is one MiniGL draw: 2-3 ms each in the HUD, ~55 a frame, most of it MiniGL's state
+capture after the state calls between blocks, many of them redundant or undone before the next block (the font
+enables GL_TEXTURE_2D, binds, enables blending before each string and disables texturing after it).
+
+1. **Lazy state.** For GL_TEXTURE_2D (per unit), GL_CULL_FACE, GL_ALPHA_TEST, GL_DEPTH_TEST, the depth mask, the
+   blend function, the alpha function and the texture binding the bridge keeps the game's wanted value and MiniGL's
+   applied value; a call only changes the wanted one. `applyLazy()` sends the differences, and runs before every
+   call that reaches MiniGL other than a pure query (below). GL_BLEND keeps its colour-mask emulation and is only
+   filtered when the call would not change MiniGL's state. Reads go to the wanted value: `capEnabled`, PushAttrib,
+   PopAttrib, glGet* of those (answered from the shadow).
+2. **The flush hook.** gen_gltable.py puts `MglBridge_Touch()` first in every generated thunk (and the extras)
+   except the pure queries (glGetError, glGetFloatv, glGetIntegerv, glGetBooleanv, glIsEnabled, glGetString,
+   glIsTexture). Touch draws a pending block, then applies the lazy state. Host calls that bypass the thunks
+   (mglSwitchDisplay in OS_ScreenSwapBuffers, Host_Shutdown) call it first.
+3. **Merging.** w_End of a batched block leaves it pending (its draw state = the applied state after applyLazy at
+   its Begin). w_Begin with a block pending appends to it when the mode is the same and GL_TRIANGLES or GL_QUADS
+   (whole primitives concatenate), the lit flag is the same, nothing reached MiniGL since (no Touch: a flag the
+   flush clears) and the wanted lazy state equals the applied one; else Touch, then a new block. The current
+   colour, texture coordinate and normal MiniGL gets after a block (imBatchDraw's put-back) move to the flush;
+   glGetFloatv(GL_CURRENT_COLOR) is answered from the shadow (MiniGL's lags while a block is pending).
+   drawArraysSplit already cuts a merged block over 4096 vertices at whole primitives.
+
+Order of everything MiniGL draws is unchanged: a pending block is drawn before any other call reaches MiniGL. Tests
+(gl_bridge_test, the fake driver): two font-like blocks separated by redundant/undone state calls reach the fake as
+one draw with all their vertices in order; a matrix call or a real state change between them gives two draws in
+order; glGetFloatv(GL_CURRENT_COLOR) inside the pending window; glReadPixels/swap flush; PopAttrib restoring a lazy
+cap; a merged block over 4096 vertices. A4000: glBegin blocks per frame reaching MiniGL, the HUD section, fps.
+
+## Step 6 as built, and step 7 (the driver), measured (A4000, KEN_A01, frame sections on; 2026-12-21)
+
+Built after plan review 5 (two blockers: the hook re-entering itself through the bridge's own calls, and shadows
+changing before a thunk runs): `GlMiniGL_Sync` (a held-back block drawn, then the deferred state applied) is
+guarded against re-entry and called at the top of every bridge wrapper except the attribute setters, the queries,
+the block calls and the deferred setters; `MglBridge_Touch()` in every generated thunk except the pure queries
+covers the calls the game makes straight to MiniGL (matrices, glReadPixels, ...). Deferred: unit 0's GL_TEXTURE_2D,
+binding and texture mode; GL_CULL_FACE, GL_ALPHA_TEST, GL_DEPTH_TEST; blending and its function outside the colour
+mask emulation; the depth mask. Reads answer the wanted values. Code review 5: two majors applied (a block is cut
+to whole primitives at glEnd from its own start, so a short tail cannot shift a merged block's primitives -- it
+showed as a grey bar on screen; a merged block reopened is not pending, so a call reaching MiniGL inside it cannot
+draw half of it), the held-back draw timed again.
+
+Step 7 (Evergreen_MiniGL d7a1f9f): lit array records take the emitter's fast path after a lit one with the same
+K.w. drawbench: 0.42 -> 0.39 ms a lit draw.
+
+| | merging off | merging on |
+|---|---|---|
+| glBegin blocks a gameplay frame | ~54 MiniGL draws | ~36 (18 merged) |
+| city cutscene, render (all), mean of 11 windows | 84 ms | 81 ms |
+| the heaviest window (437 s) | 562 ms | 408 ms |
+| gameplay windows (540-580 s) | 157-216 ms | 146-212 ms |
+
+Screenshots with it on and off are the same (the square radar is the Amiga's without a stencil buffer, both ways).
+A MiniGL draw saved is worth ~0.3 ms: the glBegin site times (2-3 ms a block) include the game's own work between
+glBegin and glEnd. What is left in a gameplay frame's drawing is mostly MiniGL's per-draw work (~0.45 ms on ~85
+draws: the state capture after real state changes, the record, the ring copy) and the game's CPU work around the
+draws.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.
@@ -153,3 +212,9 @@ that no state change separates would remove most of them.
 - Code review 3 (Claude Sonnet, step 4): no blockers or majors. With the culling off the GL calls are unchanged; the
   sprite boxes cover each quad (camera right/up are unit vectors); the state after glEnd is the uncut block's;
   byList visits each list's draws in draw order.
+- Plan review 5 (Claude Sonnet, step 6): blockers (hook re-entry; shadows changed before the thunk) and majors
+  (colour calls between blocks, unit switches, reads of deferred state, host calls) applied as described in "Step 6
+  as built".
+- Code review 5 (Claude Sonnet, step 6): no blockers; majors applied (whole primitives per block; a reopened merged
+  block not pending). Minors noted: glGetError and GL_CURRENT_NORMAL/TEXTURE_COORDS queries are not synced (the
+  game reads neither while a block is held back); w_ActiveTexture past kUnits predates this.

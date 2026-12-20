@@ -1507,6 +1507,105 @@ void testImmediateBatch() {
     GlMiniGL_SetEvergreenHints(false);
 }
 
+// Merging (features/render-perf step 6): consecutive batched blocks with nothing between them that reaches MiniGL are
+// one MiniGL draw; the state switched around them is deferred and applied before anything else reaches MiniGL.
+static int drawsSince(int from, int* verts = nullptr) {
+    int n = 0, v = 0;
+    for (int i = from; i < fk_n; ++i)
+        if (fk_log[i].op == FK_DRAW) { ++n; v += (int)fk_log[i].c; }
+    if (verts) *verts = v;
+    return n;
+}
+static void fontString(GLuint tex, float x) {   // as BitmapFont::draw: state, a quad block, texturing off
+    float base[4];
+    glGetFloatv(GL_CURRENT_COLOR, base);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBegin(GL_QUADS);
+    glColor4f(1, 1, 1, 1);
+    glTexCoord2f(0, 0); glVertex2f(x, 0);
+    glTexCoord2f(1, 0); glVertex2f(x + 1, 0);
+    glTexCoord2f(1, 1); glVertex2f(x + 1, 1);
+    glTexCoord2f(0, 1); glVertex2f(x, 1);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(base[0], base[1], base[2], base[3]);
+}
+void testBlockMerging() {
+    fresh();
+    GlMiniGL_SetEvergreenHints(true);
+    GlMiniGL_SetBlockMerging(true);
+    GLuint tex[2];
+    glGenTextures(2, tex);
+    fk_reset();
+    int start = fk_n, verts = 0;
+    glColor4f(0.5f, 0.25f, 1, 1);
+    fontString(tex[0], 0);
+    fontString(tex[0], 2);
+    CHECK2(drawsSince(start) == 0, drawsSince(start), 0);   // both held back
+    float cur[4];
+    glGetFloatv(GL_CURRENT_COLOR, cur);
+    CHECK(cur[0] == 0.5f && cur[1] == 0.25f);   // the game's colour, though MiniGL's is not sent yet
+    CHECK(!glIsEnabled(GL_TEXTURE_2D) && glIsEnabled(GL_BLEND));   // the wanted state
+    GlMiniGL_Sync();
+    CHECK2(drawsSince(start, &verts) == 1 && verts == 8, drawsSince(start), verts);   // one draw, both quads
+    CHECK(fk.unitCap[0][0] == 0 && fk_cap(GL_BLEND) == 1 && fk.bound[0] == tex[0]);   // then applied
+    CHECK(fk.color[0] == 0.5f && fk.color[1] == 0.25f);   // the colour put back after the draw
+    // a matrix call between them: drawn before it
+    start = fk_n;
+    fontString(tex[0], 0);
+    glTranslatef(1, 0, 0);
+    fontString(tex[0], 2);
+    GlMiniGL_Sync();
+    CHECK2(drawsSince(start) == 2, drawsSince(start), 0);
+    // another texture: two draws, the second with it bound
+    start = fk_n;
+    fontString(tex[0], 0);
+    fontString(tex[1], 2);
+    CHECK2(drawsSince(start) == 1, drawsSince(start), 0);   // the first drawn when the binding had to change
+    GlMiniGL_Sync();
+    CHECK(drawsSince(start) == 2 && fk.bound[0] == tex[1]);
+    // merged blocks over 4096 vertices: cut at whole quads, in order
+    start = fk_n;
+    for (int b = 0; b < 2; ++b) {
+        glBegin(GL_QUADS);
+        for (int q = 0; q < 600; ++q) {   // 2400 vertices a block
+            glVertex2f((float)q, 0); glVertex2f((float)q + 1, 0); glVertex2f((float)q + 1, 1); glVertex2f((float)q, 1);
+        }
+        glEnd();
+    }
+    GlMiniGL_Sync();
+    CHECK2(drawsSince(start, &verts) == 2 && verts == 4800, drawsSince(start), verts);
+    // a short block (5 vertices of triangles) keeps its tail out of the next one
+    start = fk_n;
+    glBegin(GL_TRIANGLES);
+    for (int k = 0; k < 5; ++k) glVertex2f((float)k, 0);
+    glEnd();
+    glBegin(GL_TRIANGLES);
+    glVertex2f(100, 0); glVertex2f(101, 0); glVertex2f(100, 1);
+    glEnd();
+    GlMiniGL_Sync();
+    CHECK2(drawsSince(start, &verts) == 1 && verts == 6, drawsSince(start), verts);
+    {
+        const FkEvent* d = lastDraw();   // the second triangle starts at x = 100 (its colour slot holds the vertex's)
+        CHECK(d != nullptr);
+    }
+    // the attribute stack restores a deferred switch
+    glEnable(GL_TEXTURE_2D);
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_TEXTURE_2D);
+    CHECK(!glIsEnabled(GL_TEXTURE_2D));
+    glPopAttrib();
+    CHECK(glIsEnabled(GL_TEXTURE_2D));
+    GlMiniGL_Sync();
+    CHECK(fk.unitCap[0][0] == 1);
+    CHECK(fk_errors == 0 && fk_badcap == 0);
+    GlMiniGL_SetBlockMerging(false);
+    GlMiniGL_SetEvergreenHints(false);
+}
+
 int main() {
     testDrawTriangles();
     testDrawStrip();
@@ -1534,6 +1633,7 @@ int main() {
     testEvergreenHints();
     testLitCache();
     testImmediateBatch();
+    testBlockMerging();
     testGpuLighting();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

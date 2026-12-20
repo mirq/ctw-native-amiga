@@ -135,6 +135,53 @@ const CapDef kCaps[] = {
 };
 constexpr int kNumCaps = (int)(sizeof kCaps / sizeof kCaps[0]);
 
+// ------------------------------------------------------------------------------------------ held-back blocks
+// Consecutive batched glBegin blocks with nothing between them that reaches MiniGL are drawn as one MiniGL draw
+// (each draw costs MiniGL a state capture and a record; the HUD and sprites draw dozens of tiny blocks a frame,
+// features/render-perf step 6). A batched block is held back at glEnd; anything that reaches MiniGL other than a
+// pure query (MglBridge_Touch, first in every generated thunk) draws it first. For the next block to join it, the
+// calls between them must not reach MiniGL: the attributes stay in the shadow meanwhile, and the state the game
+// switches around each block (texturing, blending, the depth mask, culling, the alpha and depth tests, unit 0's
+// binding and texture mode) is wanted in the shadow and applied to MiniGL only before something needs it.
+// GlMiniGL_SetBlockMerging (the host; off: everything is sent at once, as before).
+bool g_merge = false;
+bool g_pending = false;           // a batched block held back (g_imBuf, g_pendMode)
+GLenum g_pendMode = 0;
+bool g_pendLit = false;
+size_t g_blockStart = 0;          // where the open block's vertices start in g_imBuf (a merged one: after the others)
+bool g_syncing = false;           // inside GlMiniGL_Sync: the bridge's own calls do not re-enter it
+unsigned long g_blocksMerged = 0;   // blocks that joined a held-back one (GlMiniGL_MergeStats)
+struct Applied {                  // MiniGL's own values of the deferred state (unit 0)
+    bool tex2d = false, blend = false, cull = false, alpha = false, depth = false;
+    GLuint bound = 0;
+    GLenum env = GL_MODULATE, src = GL_ONE, dst = GL_ZERO;
+    GLboolean depthMask = GL_TRUE;
+};
+Applied g_have;
+struct Wanted { bool tex2d = false, cull = false, alpha = false, depth = false; };   // (the others: State g)
+Wanted g_want;
+void imBatchDraw(GLenum mode);
+void applyDeferred();
+bool deferredClean();
+}  // namespace
+// A held-back block drawn, then the deferred state applied: before anything else reaches MiniGL.
+void GlMiniGL_Sync() {
+    if (g_syncing || (!g_pending && (!g_merge || deferredClean()))) return;
+    g_syncing = true;
+    if (g_pending) {
+        g_pending = false;
+        Timed timed(g_tImDraw);
+        imBatchDraw(g_pendMode);
+        r.TexCoord2f(g.tc[0], g.tc[1]);   // the attributes the blocks' calls did not send, as they stand now
+        r.Normal3fv(g.normal);
+        r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
+    }
+    applyDeferred();
+    g_syncing = false;
+}
+extern "C" void MglBridge_Touch(void) { GlMiniGL_Sync(); }
+namespace {
+
 // While the bridge lights (g_lit.cpu: its CPU path or the vertex shader), the game's GL_LIGHTING is a shadow and
 // MiniGL's own stays off except for a lit draw the bridge leaves to MiniGL. It was turned off and on around every
 // lit draw: each toggle made MiniGL rebuild its whole draw state for the next draw (features/render-perf).
@@ -156,14 +203,33 @@ bool capEnabled(GLenum cap) {
     if (cap == GL_STENCIL_TEST) return g.stencilTest;
     if (cap == GL_BLEND) return g.blendOn;
     if (cap == GL_LIGHTING && cpuLightingMode()) return g_lightOn;
+    if (g_merge) {
+        if (cap == GL_TEXTURE_2D && g.unit == 0) return g_want.tex2d;
+        if (cap == GL_CULL_FACE) return g_want.cull;
+        if (cap == GL_ALPHA_TEST) return g_want.alpha;
+        if (cap == GL_DEPTH_TEST) return g_want.depth;
+    }
     return r.IsEnabled(cap) != 0;
 }
 
+bool* deferredCap(GLenum cap) {   // the wanted flag of a deferred capability, or null
+    if (!g_merge) return nullptr;
+    if (cap == GL_CULL_FACE) return &g_want.cull;
+    if (cap == GL_ALPHA_TEST) return &g_want.alpha;
+    if (cap == GL_DEPTH_TEST) return &g_want.depth;
+    if (cap == GL_TEXTURE_2D && g.unit == 0) return &g_want.tex2d;
+    return nullptr;
+}
 void GLAD_API_PTR w_Enable(GLenum cap) {
+    if (bool* w = deferredCap(cap)) { *w = true; return; }
+    if (g_merge && cap == GL_BLEND && !g.maskOff) { g.blendOn = true; return; }
+    if (cap == GL_LIGHTING && cpuLightingMode()) {
+        g_lightOn = true;           // (MiniGL's follows at the draw that needs it)
+        return;
+    }
+    GlMiniGL_Sync();
     if (cap == GL_STENCIL_TEST) {   // no stencil buffer: shadow only
         g.stencilTest = true;
-    } else if (cap == GL_LIGHTING && cpuLightingMode()) {
-        g_lightOn = true;           // (MiniGL's follows at the draw that needs it)
     } else if (cap == GL_BLEND) {
         g.blendOn = true;
         if (!g.maskOff) r.Enable(cap);
@@ -172,11 +238,16 @@ void GLAD_API_PTR w_Enable(GLenum cap) {
     }
 }
 void GLAD_API_PTR w_Disable(GLenum cap) {
+    if (bool* w = deferredCap(cap)) { *w = false; return; }
+    if (g_merge && cap == GL_BLEND && !g.maskOff) { g.blendOn = false; return; }
+    if (cap == GL_LIGHTING && cpuLightingMode()) {
+        g_lightOn = false;
+        mglLighting(false);         // (a MiniGL call only when it changes it)
+        return;
+    }
+    GlMiniGL_Sync();
     if (cap == GL_STENCIL_TEST) {
         g.stencilTest = false;
-    } else if (cap == GL_LIGHTING && cpuLightingMode()) {
-        g_lightOn = false;
-        mglLighting(false);
     } else if (cap == GL_BLEND) {
         g.blendOn = false;
         if (!g.maskOff) r.Disable(cap);
@@ -192,35 +263,35 @@ GLboolean GLAD_API_PTR w_IsEnabled(GLenum cap) { return capEnabled(cap) ? GL_TRU
 extern bool g_imBatch;
 void GLAD_API_PTR w_Color3f(GLfloat a, GLfloat b, GLfloat c) {
     g.color[0] = a; g.color[1] = b; g.color[2] = c; g.color[3] = 1;
-    if (!g_imBatch) r.Color3f(a, b, c);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.Color3f(a, b, c);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4f(GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
     g.color[0] = a; g.color[1] = b; g.color[2] = c; g.color[3] = d;
-    if (!g_imBatch) r.Color4f(a, b, c, d);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.Color4f(a, b, c, d);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color3ub(GLubyte a, GLubyte b, GLubyte c) {
     g.color[0] = a / 255.0f; g.color[1] = b / 255.0f; g.color[2] = c / 255.0f; g.color[3] = 1;
-    if (!g_imBatch) r.Color3ub(a, b, c);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.Color3ub(a, b, c);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4ub(GLubyte a, GLubyte b, GLubyte c, GLubyte d) {
     g.color[0] = a / 255.0f; g.color[1] = b / 255.0f; g.color[2] = c / 255.0f; g.color[3] = d / 255.0f;
-    if (!g_imBatch) r.Color4ub(a, b, c, d);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.Color4ub(a, b, c, d);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4ubv(const GLubyte* v) {
     g.color[0] = v[0] / 255.0f; g.color[1] = v[1] / 255.0f; g.color[2] = v[2] / 255.0f; g.color[3] = v[3] / 255.0f;
-    if (!g_imBatch) r.Color4ubv(v);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.Color4ubv(v);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_TexCoord2f(GLfloat s, GLfloat t) {
     g.tc[0] = s; g.tc[1] = t;
-    if (!g_imBatch) r.TexCoord2f(s, t);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.TexCoord2f(s, t);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_TexCoord2fv(const GLfloat* v) {
     g.tc[0] = v[0]; g.tc[1] = v[1];
-    if (!g_imBatch) r.TexCoord2fv(v);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.TexCoord2fv(v);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Normal3fv(const GLfloat* v) {
     g.normal[0] = v[0]; g.normal[1] = v[1]; g.normal[2] = v[2];
-    if (!g_imBatch) r.Normal3fv(v);   // batched: sent once at glEnd
+    if (!g_imBatch && !g_pending) r.Normal3fv(v);   // batched: sent once at glEnd
 }
 
 // ------------------------------------------------------------------------------------------ Begin / End split
@@ -351,7 +422,7 @@ inline void imAdd(float x, float y, float z) {
 }
 
 bool imBatchable(GLenum mode, bool lit);   // below, with the Evergreen hints
-void imBatchDraw();
+void imBatchDraw(GLenum mode);
 
 // glBegin call sites (GlMiniGL_SiteStats): where the immediate-mode time goes. A fixed table, no allocation.
 struct Site { uintptr_t pc; unsigned long blocks, verts; double sec; };
@@ -371,6 +442,20 @@ void GLAD_API_PTR w_Begin(GLenum mode) {
         g_siteVerts0 = g_imVerts;
     }
     const bool lit = litPrepare();   // colour per vertex: the current colour may change inside the block
+    // joins the held-back block: the same whole-primitive mode, lighting and MiniGL state (nothing reached MiniGL
+    // since, or the block would have been drawn)
+    if (g_pending && mode == g_pendMode && (mode == GL_TRIANGLES || mode == GL_QUADS) && lit == g_pendLit &&
+        imBatchable(mode, lit) && deferredClean() &&
+        (lit ? !g_mglLightOn : (!cpuLightingMode() || g_mglLightOn == g_lightOn))) {
+        imSetup(mode);
+        g_im.lit = lit;
+        g_imBatch = true;
+        g_pending = false;   // (open again: a call reaching MiniGL inside it must not draw half of it)
+        g_blockStart = g_imBuf.size();
+        ++g_blocksMerged;
+        return;
+    }
+    GlMiniGL_Sync();
     imSetup(mode);
     g_im.lit = lit;
     if (lit) mglLighting(false);
@@ -378,14 +463,24 @@ void GLAD_API_PTR w_Begin(GLenum mode) {
     g_imBatch = imBatchable(mode, lit);
     if (g_imBatch) g_imBuf.clear();
     else r.Begin(mode);
+    g_blockStart = 0;
 }
 void GLAD_API_PTR w_End() {
     g_im.in = false;
-    if (g_imBatch) {
+    if (g_imBatch && g_merge) {   // held back: drawn by the next call that reaches MiniGL (GlMiniGL_Sync)
+        // whole primitives only (alone, MiniGL drops a short tail; merged, it would shift every later one)
+        const size_t unit = g_im.mode == GL_TRIANGLES ? 3 : g_im.mode == GL_QUADS ? 4 : 1;
+        if (g_imBuf.size() > g_blockStart) g_imBuf.resize(g_blockStart + (g_imBuf.size() - g_blockStart) / unit * unit);
+        g_imBatch = false;
+        ++g_imBatched;
+        g_pending = true;
+        g_pendMode = g_im.mode;
+        g_pendLit = g_im.lit;
+    } else if (g_imBatch) {
         g_imBatch = false;
         ++g_imBatched;
         Timed timed(g_tImDraw);
-        imBatchDraw();
+        imBatchDraw(g_im.mode);
         r.TexCoord2f(g.tc[0], g.tc[1]);   // the attributes the block's calls did not send (the colour: imBatchDraw)
         r.Normal3fv(g.normal);
         if (g_imBuf.empty()) r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
@@ -402,7 +497,7 @@ void GLAD_API_PTR w_End() {
     }
     if (g_im.lit) {
         g_im.lit = false;   // (MiniGL's lighting stays off)
-        r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
+        if (!g_pending) r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);   // (else: at the draw)
     }
 }
 void GLAD_API_PTR w_Vertex2f(GLfloat x, GLfloat y) { imAdd(x, y, 0.0f); }
@@ -464,6 +559,7 @@ void GLAD_API_PTR w_GenBuffers(GLsizei n, GLuint* names) {
     }
 }
 void GLAD_API_PTR w_DeleteBuffers(GLsizei n, const GLuint* names) {
+    GlMiniGL_Sync();
     for (GLsizei i = 0; i < n; ++i) {
         Buf* b = bufOf(names[i]);
         if (!b) continue;
@@ -485,9 +581,11 @@ void GLAD_API_PTR w_DeleteBuffers(GLsizei n, const GLuint* names) {
     }
 }
 void GLAD_API_PTR w_BindBuffer(GLenum target, GLuint name) {
+    GlMiniGL_Sync();
     if (target == GL_ARRAY_BUFFER) g_arrayBuffer = name;   // element arrays are not used
 }
 void GLAD_API_PTR w_BufferData(GLenum target, GLsizeiptr size, const void* data, GLenum) {
+    GlMiniGL_Sync();
     if (target != GL_ARRAY_BUFFER) return;
     Timed timed(g_tBuf);
     Buf* b = bufOf(g_arrayBuffer);
@@ -517,16 +615,19 @@ void GLAD_API_PTR w_GetBufferSubData(GLenum target, GLintptr offset, GLsizeiptr 
 }
 
 void GLAD_API_PTR w_VertexPointer(GLint size, GLenum type, GLsizei stride, const void* p) {
+    GlMiniGL_Sync();
     g_vArr = ArrayState{g_arrayBuffer, (uintptr_t)p, p, size, type, stride, nullptr};
     applyVertex();
     collectOrphans();
 }
 void GLAD_API_PTR w_NormalPointer(GLenum type, GLsizei stride, const void* p) {
+    GlMiniGL_Sync();
     g_nArr = ArrayState{g_arrayBuffer, (uintptr_t)p, p, 3, type, stride, nullptr};
     applyNormal();
     collectOrphans();
 }
 void GLAD_API_PTR w_TexCoordPointer(GLint size, GLenum type, GLsizei stride, const void* p) {
+    GlMiniGL_Sync();
     g_tArr = ArrayState{g_arrayBuffer, (uintptr_t)p, p, size, type, stride, nullptr};
     applyTexCoord();
     collectOrphans();
@@ -970,6 +1071,7 @@ void litArraysDone() {
 }
 
 void GLAD_API_PTR w_Lightfv(GLenum light, GLenum pname, const GLfloat* p) {
+    GlMiniGL_Sync();
     r.Lightfv(light, pname, p);
     if (light < GL_LIGHT0 || light >= GL_LIGHT0 + (GLenum)kLights || !p) return;
     LightShadow& l = g_lit.light[light - GL_LIGHT0];
@@ -987,6 +1089,7 @@ void GLAD_API_PTR w_Lightfv(GLenum light, GLenum pname, const GLfloat* p) {
     }
 }
 void GLAD_API_PTR w_LightModelfv(GLenum pname, const GLfloat* p) {
+    GlMiniGL_Sync();
     r.LightModelfv(pname, p);
     if (!p) return;
     if (pname == GL_LIGHT_MODEL_AMBIENT) std::memcpy(g_lit.sceneAmb, p, sizeof g_lit.sceneAmb);
@@ -997,6 +1100,7 @@ bool g_texArrayOn = false;   // GL_TEXTURE_COORD_ARRAY (unit 0; the game uses no
 bool g_vertArrayOn = false;  // GL_VERTEX_ARRAY
 
 void GLAD_API_PTR w_EnableClientState(GLenum a) {
+    GlMiniGL_Sync();
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = true;
     if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = true;
     if (a == GL_COLOR_ARRAY) g_colorArrayOn = true;
@@ -1004,6 +1108,7 @@ void GLAD_API_PTR w_EnableClientState(GLenum a) {
     r.EnableClientState(a);
 }
 void GLAD_API_PTR w_DisableClientState(GLenum a) {
+    GlMiniGL_Sync();
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = false;
     if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = false;
     if (a == GL_COLOR_ARRAY) g_colorArrayOn = false;
@@ -1055,7 +1160,7 @@ bool imBatchable(GLenum mode, bool lit) {
 
 // The collected block as one draw: the arrays point at it (client memory: never under the static hint), then the
 // game's pointers and client states are put back.
-void imBatchDraw() {
+void imBatchDraw(GLenum mode) {
     if (g_imBuf.empty()) return;
     if (g_egStaticOn) {
         g_mglx.Hint(kEgHintStaticArrays, GL_DONT_CARE);
@@ -1069,7 +1174,7 @@ void imBatchDraw() {
     r.EnableClientState(GL_COLOR_ARRAY);
     if (!g_texArrayOn) r.EnableClientState(GL_TEXTURE_COORD_ARRAY);
     if (g_lit.normalArray) r.DisableClientState(GL_NORMAL_ARRAY);
-    drawArraysSplit(g_im.mode, 0, (GLsizei)g_imBuf.size());
+    drawArraysSplit(mode, 0, (GLsizei)g_imBuf.size());
     r.DisableClientState(GL_COLOR_ARRAY);
     if (!g_vertArrayOn) r.DisableClientState(GL_VERTEX_ARRAY);
     if (!g_texArrayOn) r.DisableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -1106,6 +1211,7 @@ void drawArraysSplit(GLenum mode, GLint first, GLsizei count);
 unsigned long g_drawCalls = 0, g_drawVerts = 0;   // glDrawArrays that reach MiniGL (GlMiniGL_DrawStats)
 
 void GLAD_API_PTR w_DrawArrays(GLenum mode, GLint first, GLsizei count) {
+    GlMiniGL_Sync();
     Timed timed(g_tDraw);
     if (cullDraw(mode, first, count)) return;
     ++g_drawCalls;
@@ -1304,6 +1410,7 @@ bool validSize(GLsizei w, GLsizei h) { return w >= 1 && h >= 1 && w <= kMglMaxTe
 GLint g_unpackAlign = 4;   // GL_UNPACK_ALIGNMENT as the game set it (shadowed: the bridge changes and restores it)
 
 void GLAD_API_PTR w_PixelStorei(GLenum pname, GLint param) {
+    GlMiniGL_Sync();
     if (pname == GL_UNPACK_ALIGNMENT) g_unpackAlign = param;
     r.PixelStorei(pname, param);
 }
@@ -1489,6 +1596,7 @@ void GLAD_API_PTR w_CompressedTexImage2D(GLenum target, GLint level, GLenum form
 }
 
 void GLAD_API_PTR w_GenTextures(GLsizei n, GLuint* names) {
+    GlMiniGL_Sync();
     if (n <= 0 || !names) {
         r.GenTextures(n, names);
         return;
@@ -1505,20 +1613,24 @@ void GLAD_API_PTR w_GenTextures(GLsizei n, GLuint* names) {
     }
 }
 void GLAD_API_PTR w_DeleteTextures(GLsizei n, const GLuint* names) {
+    GlMiniGL_Sync();
     for (GLsizei i = 0; i < n; ++i) {
         texReset(names[i]);
         markDead(names[i]);
         for (GLuint& b : g.bound)
             if (b == names[i]) b = 0;
+        if (g_have.bound == names[i]) g_have.bound = 0;   // (MiniGL unbinds a deleted texture itself)
     }
     r.DeleteTextures(n, names);
 }
 void GLAD_API_PTR w_BindTexture(GLenum target, GLuint name) {
     g.bound[g.unit] = name;
     markLive(name);
+    if (g_merge && g.unit == 0 && target == GL_TEXTURE_2D) return;   // deferred (applyDeferred)
     r.BindTexture(target, name);
 }
 void GLAD_API_PTR w_ActiveTexture(GLenum unit) {
+    GlMiniGL_Sync();
     const GLenum u = unit - kGlTexture0;
     if (u < (GLenum)kUnits) {
         g.unit = (int)u;
@@ -1527,6 +1639,7 @@ void GLAD_API_PTR w_ActiveTexture(GLenum unit) {
     g_mglx.ActiveTextureARB(unit);
 }
 void GLAD_API_PTR w_TexParameteri(GLenum target, GLenum pname, GLint param) {
+    GlMiniGL_Sync();
     if (TexInfo* t = texOf(g.bound[g.unit])) {
         switch (pname) {
             case GL_TEXTURE_MIN_FILTER: t->minF = (uint16_t)param; break;
@@ -1544,10 +1657,12 @@ void GLAD_API_PTR w_TexEnvi(GLenum target, GLenum pname, GLint param) {
     if (target == GL_TEXTURE_ENV && pname == GL_TEXTURE_ENV_MODE) {
         g.texEnv[g.unit] = (GLenum)param;
         g.known |= kTexEnv0 << g.unit;
+        if (g_merge && g.unit == 0) return;   // deferred (applyDeferred)
     }
     r.TexEnvi(target, pname, param);
 }
 void GLAD_API_PTR w_GetTexLevelParameteriv(GLenum, GLint level, GLenum pname, GLint* out) {
+    GlMiniGL_Sync();   // (the texture bound in MiniGL: the deferred binding first)
     const TexInfo* t = texOf(g.bound[g.unit]);
     switch (pname) {
         case GL_TEXTURE_WIDTH: *out = t && level == 0 ? t->w : 0; break;
@@ -1557,6 +1672,7 @@ void GLAD_API_PTR w_GetTexLevelParameteriv(GLenum, GLint level, GLenum pname, GL
     }
 }
 void GLAD_API_PTR w_GetTexParameteriv(GLenum, GLenum pname, GLint* out) {
+    GlMiniGL_Sync();   // (the texture bound in MiniGL: the deferred binding first)
     const TexInfo* t = texOf(g.bound[g.unit]);
     switch (pname) {
         case GL_TEXTURE_MIN_FILTER: *out = t ? t->minF : GL_NEAREST_MIPMAP_LINEAR; break;
@@ -1568,6 +1684,7 @@ void GLAD_API_PTR w_GetTexParameteriv(GLenum, GLenum pname, GLint* out) {
 }
 // Reading a texture back is the export tool's; MiniGL has no read-back. Zeros, sized from the upload.
 void GLAD_API_PTR w_GetTexImage(GLenum, GLint level, GLenum format, GLenum type, void* out) {
+    GlMiniGL_Sync();   // (the texture bound in MiniGL: the deferred binding first)
     const TexInfo* t = texOf(g.bound[g.unit]);
     if (!t || !out || level != 0 || type != GL_UNSIGNED_BYTE) return;
     const size_t comps = format == GL_RGBA ? 4 : format == GL_RGB ? 3 : format == GL_LUMINANCE_ALPHA ? 2 : 1;
@@ -1577,50 +1694,97 @@ void GLAD_API_PTR w_GetTexImage(GLenum, GLint level, GLenum format, GLenum type,
 // ------------------------------------------------------------------------------------------ state shadows
 void GLAD_API_PTR w_BlendFunc(GLenum s, GLenum d) {
     g.blendSrc = s; g.blendDst = d; g.known |= kBlend;
+    if (g_merge && !g.maskOff) return;   // deferred (applyDeferred)
     if (!g.maskOff) r.BlendFunc(s, d);
 }
 void GLAD_API_PTR w_AlphaFunc(GLenum f, GLfloat ref) {
+    GlMiniGL_Sync();
     g.alphaFunc = f; g.alphaRef = ref; g.known |= kAlpha;
     r.AlphaFunc(f, ref);
 }
 void GLAD_API_PTR w_DepthFunc(GLenum f) {
+    GlMiniGL_Sync();
     g.depthFunc = f; g.known |= kDepthFunc;
     r.DepthFunc(f);
 }
+// MiniGL's unit 0 must be active for the texture items: every unit switch (setUnit, glActiveTexture) syncs first,
+// and the deferred texture items only change while unit 0 is the game's.
+bool deferredClean() {
+    const Applied& h = g_have;
+    return h.tex2d == g_want.tex2d && h.cull == g_want.cull && h.alpha == g_want.alpha && h.depth == g_want.depth &&
+           (g.maskOff || (h.blend == g.blendOn && h.src == g.blendSrc && h.dst == g.blendDst)) &&
+           h.bound == g.bound[0] && h.env == g.texEnv[0] && h.depthMask == g.depthMask;
+}
+void applyDeferred() {
+    if (!g_merge) return;
+    Applied& h = g_have;
+    auto cap = [](bool& have, bool want, GLenum c) {
+        if (have == want) return;
+        have = want;
+        if (want) r.Enable(c); else r.Disable(c);
+    };
+    const int unit = g.unit;
+    if (unit != 0 && (h.tex2d != g_want.tex2d || h.bound != g.bound[0] || h.env != g.texEnv[0]))
+        g_mglx.ActiveTextureARB(kGlTexture0);   // (not expected: the switches sync first)
+    cap(h.tex2d, g_want.tex2d, GL_TEXTURE_2D);
+    if (h.bound != g.bound[0]) { h.bound = g.bound[0]; r.BindTexture(GL_TEXTURE_2D, h.bound); }
+    if (h.env != g.texEnv[0]) { h.env = g.texEnv[0]; r.TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)h.env); }
+    if (unit != 0) g_mglx.ActiveTextureARB(kGlTexture0 + (GLenum)unit);
+    cap(h.cull, g_want.cull, GL_CULL_FACE);
+    cap(h.alpha, g_want.alpha, GL_ALPHA_TEST);
+    cap(h.depth, g_want.depth, GL_DEPTH_TEST);
+    if (!g.maskOff) {
+        cap(h.blend, g.blendOn, GL_BLEND);
+        if (h.src != g.blendSrc || h.dst != g.blendDst) {
+            h.src = g.blendSrc; h.dst = g.blendDst;
+            r.BlendFunc(h.src, h.dst);
+        }
+    }
+    if (h.depthMask != g.depthMask) { h.depthMask = g.depthMask; r.DepthMask(h.depthMask); }
+}
 void GLAD_API_PTR w_DepthMask(GLboolean m) {
     g.depthMask = m; g.known |= kDepthMask;
+    if (g_merge) return;   // deferred (applyDeferred)
     r.DepthMask(m);
 }
 void GLAD_API_PTR w_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
+    GlMiniGL_Sync();
     g.viewport[0] = x; g.viewport[1] = y; g.viewport[2] = w; g.viewport[3] = h; g.known |= kViewport;
     r.Viewport(x, y, w, h);
 }
 void GLAD_API_PTR w_Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+    GlMiniGL_Sync();
     g.scissor[0] = x; g.scissor[1] = y; g.scissor[2] = w; g.scissor[3] = h; g.known |= kScissor;
     r.Scissor(x, y, w, h);
 }
 void GLAD_API_PTR w_CullFace(GLenum m) {
+    GlMiniGL_Sync();
     g.cullMode = m; g.known |= kCull;
     r.CullFace(m);
 }
 void GLAD_API_PTR w_PolygonMode(GLenum face, GLenum mode) {
+    GlMiniGL_Sync();
     g.polygonMode = mode; g.known |= kPolygon;
     r.PolygonMode(face, mode);
 }
 void GLAD_API_PTR w_ColorMaterial(GLenum face, GLenum mode) {
+    GlMiniGL_Sync();
     g.cmFace = face; g.cmMode = mode; g.known |= kColorMat;
     r.ColorMaterial(face, mode);
 }
 void GLAD_API_PTR w_ClearColor(GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
+    GlMiniGL_Sync();
     g.clearColor[0] = a; g.clearColor[1] = b; g.clearColor[2] = c; g.clearColor[3] = d; g.known |= kClear;
     r.ClearColor(a, b, c, d);
 }
 void GLAD_API_PTR w_MatrixMode(GLenum m) {
+    GlMiniGL_Sync();
     g.matrixMode = m;
     r.MatrixMode(m);
 }
 // MiniGL has no stencil buffer: its glClear refuses the bit (GL_INVALID_OPERATION, nothing cleared).
 void GLAD_API_PTR w_Clear(GLbitfield mask) {
+    GlMiniGL_Sync();
     mask &= ~(GLbitfield)GL_STENCIL_BUFFER_BIT;
     if (mask) r.Clear(mask);
 }
@@ -1628,11 +1792,13 @@ void GLAD_API_PTR w_Clear(GLbitfield mask) {
 // the framebuffer (src * 0 + dst * 1) so depth is still written; the game's blend state stays in the shadow and is
 // put back at the unmask. A partial mask cannot be honoured: it counts as an unmask and is dropped.
 void GLAD_API_PTR w_ColorMask(GLboolean cr, GLboolean cg, GLboolean cb, GLboolean ca) {
+    GlMiniGL_Sync();
     if (!cr && !cg && !cb && !ca) {
         if (!g.maskOff) {
             g.maskOff = true;
             r.Enable(GL_BLEND);
             r.BlendFunc(GL_ZERO, GL_ONE);
+            g_have.blend = true; g_have.src = GL_ZERO; g_have.dst = GL_ONE;
         }
         return;
     }
@@ -1641,16 +1807,19 @@ void GLAD_API_PTR w_ColorMask(GLboolean cr, GLboolean cg, GLboolean cb, GLboolea
         if (g.blendOn) r.Enable(GL_BLEND);
         else r.Disable(GL_BLEND);
         r.BlendFunc(g.blendSrc, g.blendDst);
+        g_have.blend = g.blendOn; g_have.src = g.blendSrc; g_have.dst = g.blendDst;
     }
     if (cr && cg && cb && ca) r.ColorMask(cr, cg, cb, ca);
 }
 void GLAD_API_PTR w_LightModeli(GLenum pname, GLint param) {
+    GlMiniGL_Sync();
     if (pname == GL_LIGHT_MODEL_TWO_SIDE) g_lit.twoSide = param != 0;
     g_mglx.LightModelf(pname, (GLfloat)param);
 }
 
 // glGet*: the queries MiniGL cannot answer come from the shadow.
 void GLAD_API_PTR w_GetIntegerv(GLenum pname, GLint* out) {
+    GlMiniGL_Sync();
     switch (pname) {
         case GL_VIEWPORT:
             if (!(g.known & kViewport)) {
@@ -1694,11 +1863,13 @@ int g_overflow = 0;   // pushes beyond the stack: their pops are swallowed so th
 // Selects the texture unit in MiniGL and the shadow together.
 void setUnit(int u) {
     if (u == g.unit) return;
+    GlMiniGL_Sync();   // (the deferred unit-0 items while unit 0 is MiniGL's)
     g.unit = u;
     g_mglx.ActiveTextureARB(kGlTexture0 + (GLenum)u);
 }
 
 void GLAD_API_PTR w_PushAttrib(GLbitfield mask) {
+    GlMiniGL_Sync();
     if (g_depth >= kMaxAttribDepth) {   // GL_STACK_OVERFLOW: the push is dropped and counted, its pop swallowed
         ++g_overflow;
         return;
@@ -1725,6 +1896,7 @@ void GLAD_API_PTR w_PushAttrib(GLbitfield mask) {
 }
 
 void GLAD_API_PTR w_PopAttrib() {
+    GlMiniGL_Sync();
     if (g_overflow > 0) {
         --g_overflow;
         return;
@@ -1743,13 +1915,14 @@ void GLAD_API_PTR w_PopAttrib() {
                     // a name deleted since the push is not brought back (binding creates it in MiniGL)
                     const GLuint name = o.bound[u] && o.bound[u] < (GLuint)kMaxTex && !g_live[o.bound[u]] ? 0 : o.bound[u];
                     g.bound[u] = name;
-                    r.BindTexture(GL_TEXTURE_2D, name);
+                    if (!(g_merge && u == 0)) r.BindTexture(GL_TEXTURE_2D, name);   // (unit 0's: deferred)
                 }
                 if ((o.known & (kTexEnv0 << u)) && g.texEnv[u] != o.texEnv[u]) w_TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, (GLint)o.texEnv[u]);
             }
             for (int c = 0; c < kUnitCapCount; ++c) {
                 setUnit(u);
                 const bool want = (s.unitCaps[u] >> c) & 1u;
+                if (g_merge && u == 0 && kUnitCaps[c] == GL_TEXTURE_2D) { g_want.tex2d = want; continue; }   // deferred
                 if ((r.IsEnabled(kUnitCaps[c]) != 0) != want) {
                     if (want) r.Enable(kUnitCaps[c]);
                     else r.Disable(kUnitCaps[c]);
@@ -1834,6 +2007,7 @@ void seedState() {
 }  // namespace
 
 void GlMiniGL_Shutdown() {
+    GlMiniGL_Sync();   // a held-back block is drawn
     freeBuffers();
     std::vector<unsigned char>().swap(g_scratch);
     std::vector<unsigned char>().swap(g_lit.colors);
@@ -1852,6 +2026,20 @@ void GlMiniGL_SetCpuLighting(bool on) {   // the game's GL_LIGHTING moves betwee
     }
 }
 void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
+void GlMiniGL_SetBlockMerging(bool on) {   // the deferred state is MiniGL's current one either way
+    GlMiniGL_Sync();
+    if (on && !g_merge) {
+        g_want.tex2d = g_have.tex2d = r.IsEnabled(GL_TEXTURE_2D) != 0;   // (unit 0: MiniGL's active unit here)
+        g_want.cull = g_have.cull = r.IsEnabled(GL_CULL_FACE) != 0;
+        g_want.alpha = g_have.alpha = r.IsEnabled(GL_ALPHA_TEST) != 0;
+        g_want.depth = g_have.depth = r.IsEnabled(GL_DEPTH_TEST) != 0;
+        g_have.blend = r.IsEnabled(GL_BLEND) != 0;
+        g_have.src = g.maskOff ? GL_ZERO : g.blendSrc; g_have.dst = g.maskOff ? GL_ONE : g.blendDst;
+        g_have.bound = g.bound[0]; g_have.env = g.texEnv[0]; g_have.depthMask = g.depthMask;
+    }
+    g_merge = on;
+}
+unsigned long GlMiniGL_MergedBlocks() { const unsigned long n = g_blocksMerged; g_blocksMerged = 0; return n; }
 void GlMiniGL_SetTiming(bool on) { g_timing = on; }
 void GlMiniGL_SetTextureCap(int texels) { g_texMax = texels; }
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw, unsigned long* batched) {
@@ -1979,6 +2167,9 @@ void GlMiniGL_Install() {
     g_scratch.reserve(256 * 256 * 2);
     seedState();
     litReset();
+    g_merge = g_pending = g_syncing = false;   // (GlMiniGL_SetBlockMerging after the context)
+    g_have = Applied{};
+    g_want = Wanted{};
     g_cull = Culling{};
     g_cull.boxes.reserve(4096);
     if (const char* e = getenv("CTW_CULL")) g_cull.on = std::strcmp(e, "0") != 0;

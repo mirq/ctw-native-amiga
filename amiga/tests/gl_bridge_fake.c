@@ -285,6 +285,7 @@ static void f_ColorMask(GLcontext c, GLboolean r, GLboolean g, GLboolean b, GLbo
     fk.colorMaskCalls++;
 }
 static void f_MatrixMode(GLcontext c, GLenum m) { (void)c; fk.matrixMode = m; }
+static void f_Translatef(GLcontext c, GLfloat x, GLfloat y, GLfloat z) { (void)c; (void)x; (void)y; (void)z; }
 static void f_GetIntegerv(GLcontext c, GLenum pname, GLint *out)
 {
     (void)c;
@@ -382,6 +383,7 @@ void fk_install(void)
     g_table.GLClear = f_Clear;
     g_table.GLColorMask = f_ColorMask;
     g_table.GLMatrixMode = f_MatrixMode;
+    g_table.GLTranslatef = f_Translatef;
     g_table.GLGetIntegerv = f_GetIntegerv;
     g_table.GLGetFloatv = f_GetFloatv;
     g_table.GLLightModelf = f_LightModelf;

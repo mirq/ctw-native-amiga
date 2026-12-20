@@ -27,6 +27,12 @@ bool GlMiniGL_CpuLighting();
 void GlMiniGL_SetCulling(bool on);
 // The bridge's per-call timers for the 10 s report (a timer.device read each; off with CTW_PROF=0).
 void GlMiniGL_SetTiming(bool on);
+// Consecutive glBegin blocks with no call between them reaching MiniGL drawn as one MiniGL draw, the state the game
+// switches around them deferred (features/render-perf step 6). GlMiniGL_Sync draws a held-back block and applies
+// the deferred state: the host calls it before anything it sends MiniGL itself (the display swap).
+void GlMiniGL_SetBlockMerging(bool on);
+void GlMiniGL_Sync();
+unsigned long GlMiniGL_MergedBlocks();   // blocks that joined another since the last call
 // The texture size cap (CTW_TEXMAX, default 1024; 0 = off): larger level-0 uploads are halved until they fit.
 void GlMiniGL_SetTextureCap(int texels);
 // Evergreen minigl68k's array hints: buffer-object draws resident in VRAM, colours streamed, normal arrays off
