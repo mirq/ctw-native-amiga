@@ -1298,6 +1298,19 @@ void testLitCache() {
     CHECK2(reused == 0 && relit == 1, reused, relit);
     c = (const unsigned char*)fk.cptr;
     CHECK2(c && c[1] == 5 && c[5] == 66, c ? c[1] : -1, c ? c[5] : -1);   // 0.02 ambient; +x: 0.02 + 0.3 * 0.8
+    // two disjoint ranges of the buffer under different material colours (colour material): each keeps its colours
+    glEnable(GL_COLOR_MATERIAL);
+    for (int frame = 0; frame < 2; ++frame) {
+        GlMiniGL_LitStats(&reused, &relit);
+        glColor4f(1, 0, 0, 1);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        glColor4f(0, 1, 0, 1);
+        glDrawArrays(GL_TRIANGLES, 6, 6);
+        GlMiniGL_LitStats(&reused, &relit);
+        if (frame == 1) CHECK2(reused == 2 && relit == 0, reused, relit);
+    }
+    glDisable(GL_COLOR_MATERIAL);
+    glColor4f(1, 1, 1, 1);
     // a non-uniform scale: not kept (lit every draw, the colour array is the shared one)
     setMv(scaley);
     glDrawArrays(GL_TRIANGLES, 0, 12);
@@ -1309,6 +1322,59 @@ void testLitCache() {
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
     GlMiniGL_SetCpuLighting(false);
+}
+
+// Evergreen: an unlit (or CPU-lit) Begin/End block of a triangle or quad mode reaches MiniGL as one glDrawArrays
+// of an interleaved array with ARGB colours; the game's arrays and the current colour are put back. A block that
+// needs MiniGL's own lighting, or a line mode, stays per vertex.
+void testImmediateBatch() {
+    fresh();
+    GlMiniGL_SetEvergreenHints(true);
+    static float gameVerts[9];
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, gameVerts);
+    fk_reset();
+    glColor4f(1.0f, 0.5f, 0.0f, 1.0f);
+    glBegin(GL_TRIANGLES);
+    glTexCoord2f(0.25f, 0.75f);
+    glVertex3f(1, 2, 3);
+    glColor4f(0.0f, 0.0f, 1.0f, 0.5f);
+    glVertex3f(4, 5, 6);
+    glVertex3f(7, 8, 9);
+    glEnd();
+    int vertexEvents = 0, begins = 0;
+    for (int i = 0; i < fk_n; ++i) {
+        vertexEvents += fk_log[i].op == FK_VERTEX;
+        begins += fk_log[i].op == FK_BEGIN;
+    }
+    CHECK2(vertexEvents == 0 && begins == 0, vertexEvents, begins);
+    const FkEvent* d = lastDraw();
+    CHECK(d && d->a == GL_TRIANGLES && d->b == 0 && d->c == 3);
+    CHECK(d && d->f[1] == 1.0f && near(d->f[2], 1.0f) && near(d->f[3], 0.5f) && near(d->f[4], 0.0f));   // vertex 0
+    CHECK(fk.ctype == kMglUbyteArgb && fk.colorArray == 0);   // ARGB at the draw, off after
+    CHECK(fk.vptr == gameVerts);   // the game's vertex array is back
+    CHECK(fk.color[2] == 1.0f && fk.color[3] == 0.5f);   // the current colour is the last one set
+    // a line strip stays per vertex
+    fk_reset();
+    glBegin(GL_LINE_STRIP);
+    glVertex3f(0, 0, 0);
+    glVertex3f(1, 1, 1);
+    glEnd();
+    begins = 0;
+    for (int i = 0; i < fk_n; ++i) begins += fk_log[i].op == FK_BEGIN;
+    CHECK(begins == 1 && lastDraw() == nullptr);
+    // MiniGL's own lighting (not computed here): per vertex
+    fk_reset();   // (clears the fake's caps too: lighting is enabled after it)
+    glEnable(GL_LIGHTING);
+    glBegin(GL_TRIANGLES);
+    glVertex3f(0, 0, 0); glVertex3f(1, 0, 0); glVertex3f(0, 1, 0);
+    glEnd();
+    begins = 0;
+    for (int i = 0; i < fk_n; ++i) begins += fk_log[i].op == FK_BEGIN;
+    CHECK(begins == 1);
+    glDisable(GL_LIGHTING);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    GlMiniGL_SetEvergreenHints(false);
 }
 
 int main() {
@@ -1337,6 +1403,7 @@ int main() {
     testTextureCap();
     testEvergreenHints();
     testLitCache();
+    testImmediateBatch();
     std::printf("gl_bridge_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

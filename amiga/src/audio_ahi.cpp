@@ -283,6 +283,9 @@ void AudioAhi_CloseAll() { SDL_CloseAudioDevice(1); }
 
 SDL_AudioDeviceID SDL_OpenAudioDevice(const char*, int iscapture, const SDL_AudioSpec* want, SDL_AudioSpec* have, int) {
     if (g.open) { failOpen("device already open"); return 0; }
+    if (const char* off = std::getenv("CTW_NOAUDIO")) {   // a silent run (measuring what the mixer costs)
+        if (off[0] && off[0] != '0') { failOpen("CTW_NOAUDIO is set"); return 0; }
+    }
     if (iscapture || !want || !want->callback || want->channels != 2 || want->format != AUDIO_S16SYS ||
         want->freq <= 0 || want->samples <= 0) {
         failOpen("only 16-bit stereo playback with a callback is supported");

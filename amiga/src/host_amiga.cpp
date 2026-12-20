@@ -44,7 +44,8 @@ void GlMiniGL_Install();   // gl_minigl_emul.cpp: the GL table over MiniGL; call
 void GlMiniGL_SetCpuLighting(bool on);   // gl_minigl_emul.cpp: GL lighting computed by the bridge
 void GlMiniGL_SetEvergreenHints(bool on);   // gl_minigl_emul.cpp: Evergreen's resident arrays
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);   // gl_minigl_emul.cpp
-void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im);   // gl_minigl_emul.cpp
+void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw,
+                        unsigned long* batched);   // gl_minigl_emul.cpp
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);   // gl_minigl_emul.cpp
 void GlMiniGL_Shutdown();  // gl_minigl_emul.cpp: frees the bridge buffers; before mglDeleteContext
 void GlMiniGL_TextureStats(unsigned* live, unsigned* highWater, unsigned* genFailures);  // gl_minigl_emul.cpp
@@ -401,10 +402,12 @@ void OS_ScreenSwapBuffers() {
         GlMiniGL_DrawStats(&calls, &verts, &blocks, &imVerts);
         unsigned long reused = 0, relit = 0;
         GlMiniGL_LitStats(&reused, &relit);
-        double tTex, tBuf, tDraw, tIm;
-        GlMiniGL_TimeStats(&tTex, &tBuf, &tDraw, &tIm);
+        double tTex, tBuf, tDraw, tIm, tImDraw;
+        unsigned long batched;
+        GlMiniGL_TimeStats(&tTex, &tBuf, &tDraw, &tIm, &tImDraw, &batched);
         std::fprintf(stderr, "[%.0f s] in the GL bridge: textures %.1f s, buffers %.1f s, glDrawArrays %.1f s, "
-                     "glBegin..End %.1f s, swaps %.1f s\n", now, tTex, tBuf, tDraw, tIm, g_swapTime);
+                     "glBegin..End %.1f s (%lu blocks batched, their draws %.1f s), swaps %.1f s\n", now, tTex, tBuf,
+                     tDraw, tIm, batched, tImDraw, g_swapTime);
         g_swapTime = 0;
         std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
                      "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,

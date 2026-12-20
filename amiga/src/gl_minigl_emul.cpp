@@ -57,7 +57,8 @@ constexpr GLenum kGlTexture0 = 0x84C0;
 // ------------------------------------------------------------------------------------------ time in the bridge
 // Seconds spent in texture uploads, buffer uploads, glDrawArrays and glBegin..glEnd (GlMiniGL_TimeStats): where a
 // frame goes on the real machine. timer.device per call (microseconds): only around calls a frame has dozens of.
-double g_tTex = 0, g_tBuf = 0, g_tDraw = 0, g_tIm = 0, g_tImStart = 0;
+double g_tTex = 0, g_tBuf = 0, g_tDraw = 0, g_tIm = 0, g_tImStart = 0, g_tImDraw = 0;
+unsigned long g_imBatched = 0;   // Begin/End blocks drawn as one array
 double nowSec() {   // CLOCK_MONOTONIC: timer.device's microsecond counter (as amiga_os.cpp's OS_TimeAccurate)
     timespec t{};
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -214,6 +215,14 @@ struct Immediate {
 };
 Immediate g_im;
 
+// Evergreen (GlMiniGL_SetEvergreenHints): a Begin/End block of a triangle or quad mode whose MiniGL lighting is off
+// (lit here, or no lighting) is collected into one interleaved array and drawn with glDrawArrays at glEnd, through
+// MiniGL's fast array path, instead of four calls per vertex into its per-vertex path (measured on the A4000: about
+// 50 us a vertex that way, 24,000 vertices a frame).
+struct IVtx { float p[3]; unsigned char argb[4]; float t[2]; };   // 24 bytes, MiniGL's strides stay 4-aligned
+bool g_imBatch = false;
+std::vector<IVtx> g_imBuf;   // grows to the largest block, kept
+
 void imSetup(GLenum mode) {
     g_im.in = true;
     g_im.mode = mode;
@@ -269,8 +278,21 @@ void imFlush() {
 
 unsigned long g_imVerts = 0, g_imBlocks = 0;   // immediate-mode vertices and Begin blocks (GlMiniGL_DrawStats)
 
+unsigned char toByteF(float v);   // below
+
 inline void imAdd(float x, float y, float z) {
     ++g_imVerts;
+    if (g_imBatch) {
+        float c[4];
+        const float* col = g.color;
+        if (g_im.lit) {
+            litVertex(g.normal, g.color, c);
+            col = c;
+        }
+        g_imBuf.push_back(IVtx{{x, y, z}, {toByteF(col[3]), toByteF(col[0]), toByteF(col[1]), toByteF(col[2])},
+                               {g.tc[0], g.tc[1]}});
+        return;
+    }
     if (!g_im.in) {   // outside Begin: MiniGL flags the error
         r.Vertex3f(x, y, z);
         return;
@@ -297,6 +319,9 @@ inline void imAdd(float x, float y, float z) {
     ++g_im.n;
 }
 
+bool imBatchable(GLenum mode, bool lit);   // below, with the Evergreen hints
+void imBatchDraw();
+
 void GLAD_API_PTR w_Begin(GLenum mode) {
     ++g_imBlocks;
     g_tImStart = nowSec();
@@ -304,11 +329,20 @@ void GLAD_API_PTR w_Begin(GLenum mode) {
     imSetup(mode);
     g_im.lit = lit;
     if (lit) r.Disable(GL_LIGHTING);
-    r.Begin(mode);
+    g_imBatch = imBatchable(mode, lit);
+    if (g_imBatch) g_imBuf.clear();
+    else r.Begin(mode);
 }
 void GLAD_API_PTR w_End() {
     g_im.in = false;
-    r.End();
+    if (g_imBatch) {
+        g_imBatch = false;
+        ++g_imBatched;
+        Timed timed(g_tImDraw);
+        imBatchDraw();
+    } else {
+        r.End();
+    }
     g_tIm += nowSec() - g_tImStart;
     if (g_im.lit) {
         g_im.lit = false;
@@ -656,6 +690,7 @@ void litVertex(const float* n, const float* color, float out[4]) {
 }
 
 inline unsigned char toByte(float v) { return (unsigned char)(v * 255.0f + 0.5f); }
+unsigned char toByteF(float v) { return toByte(clamp01(v)); }
 
 // Lit colours kept per buffer range (features/lit-cache). For a normal matrix M = s * R (a rotation and a uniform
 // scale, as the game's modelviews are), the diffuse term of a vertex depends only on n and K = M^T L (divided by s
@@ -664,20 +699,22 @@ inline unsigned char toByte(float v) { return (unsigned char)(v * 255.0f + 0.5f)
 // material move by more than kLitTol (about 0.4 of a colour step per light).
 const float kLitTol = 1e-3f;
 const int kLitKey = 3 * 3 * kLights + 3 + 8 + 2;   // K, la, ld per light; scene ambient; ca, cd; count, normalize
-// A range's colours are valid while its buffer's generation and epoch are the ones it was lit at, the normal array
-// has the same offset and stride, and the key is within kLitTol. The epoch moves when a range of the buffer is lit
-// under another key than the buffer's last one: ranges that overlap it may hold that range's colours now.
-struct LitRange { uint32_t gen = 0xffffffffu, epoch = 0; uintptr_t off = 0; GLsizei stride = 0; float key[kLitKey]; };
-struct LitBuf { uint32_t epoch = 0; float key[kLitKey]; bool keyed = false; };
+// A range's colours are valid while its buffer's generation is the one it was lit at, the normal array has the same
+// offset and stride, the key is within kLitTol, and every vertex of it still carries the range's stamp (a range
+// that overlaps it and was lit since has written its own: per-vertex stamps, so draws of one buffer with different
+// keys, e.g. material colours, do not invalidate each other).
+struct LitRange { uint32_t gen = 0xffffffffu, stamp = 0; uintptr_t off = 0; GLsizei stride = 0; float key[kLitKey]; };
+uint32_t g_litStamp = 0;
 std::unordered_map<uint64_t, LitRange> g_litRanges;
 std::vector<std::vector<unsigned char>> g_litStore;   // per buffer name: lit A R G B per vertex index
 std::vector<uint32_t> g_litGen;                       // per buffer name: bumped when its data changes
-std::vector<LitBuf> g_litBuf;                         // per buffer name: the epoch and the last key lit
+std::vector<std::vector<uint32_t>> g_litOwner;        // per buffer name: the stamp of the range that lit each vertex
 
 void litForget(GLuint buf) {
     if (buf >= g_litGen.size()) g_litGen.resize((size_t)buf + 1, 0);
     ++g_litGen[buf];
     if (buf < g_litStore.size()) std::vector<unsigned char>().swap(g_litStore[buf]);
+    if (buf < g_litOwner.size()) std::vector<uint32_t>().swap(g_litOwner[buf]);
 }
 
 bool litKeyNear(const float* a, const float* b) {
@@ -760,26 +797,27 @@ bool litArrays(GLint first, GLsizei count) {
         const GLuint buf = g_nArr.buf;
         if (buf >= g_litStore.size()) g_litStore.resize((size_t)buf + 1);
         if (buf >= g_litGen.size()) g_litGen.resize((size_t)buf + 1, 0);
-        if (buf >= g_litBuf.size()) g_litBuf.resize((size_t)buf + 1);
+        if (buf >= g_litOwner.size()) g_litOwner.resize((size_t)buf + 1);
         std::vector<unsigned char>& store = g_litStore[buf];
+        std::vector<uint32_t>& owner = g_litOwner[buf];
         if (store.size() < end * 4) store.resize(end * 4);   // grows at load (new ranges), kept
+        if (owner.size() < end) owner.resize(end, 0);
         out = store.data();
-        LitBuf& lb = g_litBuf[buf];
         LitRange& lr = g_litRanges[((uint64_t)buf << 48) | ((uint64_t)first << 24) | (uint64_t)count];
-        if (lr.gen == g_litGen[buf] && lr.epoch == lb.epoch && lr.off == g_nArr.off && lr.stride == g_nArr.stride &&
-            litKeyNear(lr.key, key)) {
+        bool same = lr.gen == g_litGen[buf] && lr.stamp && lr.off == g_nArr.off && lr.stride == g_nArr.stride &&
+                    litKeyNear(lr.key, key);
+        for (size_t i = (size_t)first; same && i < end; ++i) same = owner[i] == lr.stamp;
+        if (same) {
             ++g_litReused;
         } else {
             ++g_litRelit;
-            for (size_t i = (size_t)first; i < end; ++i)
+            if (++g_litStamp == 0) ++g_litStamp;   // 0: never lit
+            for (size_t i = (size_t)first; i < end; ++i) {
                 litVertexK((const float*)((const unsigned char*)np + i * step), K, g.color, out + i * 4);
-            if (!lb.keyed || !litKeyNear(lb.key, key)) {   // another key in this buffer: overlapping ranges are stale
-                ++lb.epoch;
-                std::memcpy(lb.key, key, sizeof key);
-                lb.keyed = true;
+                owner[i] = g_litStamp;
             }
             lr.gen = g_litGen[buf];
-            lr.epoch = lb.epoch;
+            lr.stamp = g_litStamp;
             lr.off = g_nArr.off;
             lr.stride = g_nArr.stride;
             std::memcpy(lr.key, key, sizeof key);
@@ -834,15 +872,18 @@ void GLAD_API_PTR w_LightModelfv(GLenum pname, const GLfloat* p) {
     else if (pname == GL_LIGHT_MODEL_TWO_SIDE) g_lit.twoSide = p[0] != 0.0f;
 }
 bool g_texArrayOn = false;   // GL_TEXTURE_COORD_ARRAY (unit 0; the game uses no other client unit)
+bool g_vertArrayOn = false;  // GL_VERTEX_ARRAY
 
 void GLAD_API_PTR w_EnableClientState(GLenum a) {
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = true;
     if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = true;
+    if (a == GL_VERTEX_ARRAY) g_vertArrayOn = true;
     r.EnableClientState(a);
 }
 void GLAD_API_PTR w_DisableClientState(GLenum a) {
     if (a == GL_NORMAL_ARRAY) g_lit.normalArray = false;
     if (a == GL_TEXTURE_COORD_ARRAY) g_texArrayOn = false;
+    if (a == GL_VERTEX_ARRAY) g_vertArrayOn = false;
     r.DisableClientState(a);
 }
 
@@ -871,7 +912,7 @@ bool egDrawBegin(bool lit) {
         g_mglx.Hint(kEgHintStaticArrays, st ? GL_NICEST : GL_DONT_CARE);
         g_egStaticOn = st;
     }
-    if (!lit && g_lit.normalArray && !r.IsEnabled(GL_LIGHTING)) {
+    if (!lit && g_lit.normalArray && !capEnabled(GL_LIGHTING)) {
         r.DisableClientState(GL_NORMAL_ARRAY);
         return true;
     }
@@ -879,6 +920,39 @@ bool egDrawBegin(bool lit) {
 }
 void egDrawDone(bool normalsOff) {
     if (normalsOff) r.EnableClientState(GL_NORMAL_ARRAY);
+}
+
+void drawArraysSplit(GLenum mode, GLint first, GLsizei count);   // below
+
+bool imBatchable(GLenum mode, bool lit) {
+    if (!g_egHints || (!lit && capEnabled(GL_LIGHTING))) return false;   // MiniGL's lighting needs its own path
+    return mode == GL_TRIANGLES || mode == GL_TRIANGLE_STRIP || mode == GL_TRIANGLE_FAN || mode == GL_QUADS;
+}
+
+// The collected block as one draw: the arrays point at it (client memory: never under the static hint), then the
+// game's pointers and client states are put back.
+void imBatchDraw() {
+    if (g_imBuf.empty()) return;
+    if (g_egStaticOn) {
+        g_mglx.Hint(kEgHintStaticArrays, GL_DONT_CARE);
+        g_egStaticOn = false;
+    }
+    const unsigned char* base = (const unsigned char*)g_imBuf.data();
+    r.VertexPointer(3, GL_FLOAT, sizeof(IVtx), base);
+    g_mglx.ColorPointer(4, kMglUbyteArgb, sizeof(IVtx), base + 12);
+    r.TexCoordPointer(2, GL_FLOAT, sizeof(IVtx), base + 16);
+    if (!g_vertArrayOn) r.EnableClientState(GL_VERTEX_ARRAY);
+    r.EnableClientState(GL_COLOR_ARRAY);
+    if (!g_texArrayOn) r.EnableClientState(GL_TEXTURE_COORD_ARRAY);
+    if (g_lit.normalArray) r.DisableClientState(GL_NORMAL_ARRAY);
+    drawArraysSplit(g_im.mode, 0, (GLsizei)g_imBuf.size());
+    r.DisableClientState(GL_COLOR_ARRAY);
+    if (!g_vertArrayOn) r.DisableClientState(GL_VERTEX_ARRAY);
+    if (!g_texArrayOn) r.DisableClientState(GL_TEXTURE_COORD_ARRAY);
+    if (g_lit.normalArray) r.EnableClientState(GL_NORMAL_ARRAY);
+    applyVertex();
+    applyTexCoord();
+    r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);   // the colour array leaves the current colour undefined
 }
 
 // ------------------------------------------------------------------------------------------ DrawArrays split
@@ -1640,9 +1714,10 @@ void GlMiniGL_Shutdown() {
 void GlMiniGL_SetCpuLighting(bool on) { g_lit.cpu = on; }
 void GlMiniGL_SetCulling(bool on) { g_cull.on = on; }
 void GlMiniGL_SetTextureCap(int texels) { g_texMax = texels; }
-void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im) {
-    *tex = g_tTex; *buf = g_tBuf; *draw = g_tDraw; *im = g_tIm;
-    g_tTex = g_tBuf = g_tDraw = g_tIm = 0;
+void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw, unsigned long* batched) {
+    *tex = g_tTex; *buf = g_tBuf; *draw = g_tDraw; *im = g_tIm; *imDraw = g_tImDraw; *batched = g_imBatched;
+    g_tTex = g_tBuf = g_tDraw = g_tIm = g_tImDraw = 0;
+    g_imBatched = 0;
 }
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit) {
     *reused = g_litReused;
@@ -1732,11 +1807,11 @@ void GlMiniGL_Install() {
     if (const char* e = getenv("CTW_CULL")) g_cull.on = std::strcmp(e, "0") != 0;
     g_texMax = 1024;
     if (const char* e = getenv("CTW_TEXMAX")) g_texMax = std::atoi(e);
-    g_egHints = g_egStaticOn = g_texArrayOn = false;   // the host turns the hints on for the Evergreen library
+    g_egHints = g_egStaticOn = g_texArrayOn = g_vertArrayOn = g_imBatch = false;   // the host turns the hints on for the Evergreen library
     g_litRanges.clear();
     g_litStore.clear();
     g_litGen.clear();
-    g_litBuf.clear();
+    g_litOwner.clear();
 
     glad_glBegin = w_Begin;
     glad_glEnd = w_End;

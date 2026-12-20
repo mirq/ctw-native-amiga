@@ -30,7 +30,8 @@ void GlMiniGL_SetTextureCap(int texels);
 // while MiniGL's lighting is (host_amiga turns it on with the Evergreen library).
 void GlMiniGL_SetEvergreenHints(bool on);
 // Seconds in texture uploads, buffer uploads, glDrawArrays and glBegin..glEnd since the last call.
-void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im);
+// imDraw: the part of glBegin..End in the batched draws; batched: blocks drawn as one array.
+void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw, unsigned long* batched);
 // Lit buffer ranges served from the kept colours, and lit again, since the last call.
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);
 // glDrawArrays calls that reached MiniGL (after culling) and their vertices, since the last call.

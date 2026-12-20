@@ -93,6 +93,10 @@ STACK_OBJ := $(BUILD)/amiga/src/amiga_stack.cpp.o $(BUILD)/amiga/src/amiga_env.c
 STACK_LD  := -Wl,--wrap=main -Wl,--wrap=getenv -Wl,--wrap=fopen $(MALLOC_LD)
 endif
 HEADLESS_OBJ := $(patsubst %,$(BUILD)/amiga/%.o,$(HEADLESS_SRC)) $(BUILD)/generated/gl_null.o
+# The game's programs: world streaming timed through ld --wrap (src/amiga_prof.cpp), a 10 s line on stderr.
+PROF_OBJ := $(BUILD)/amiga/src/amiga_prof.cpp.o
+PROF_LD  := $(foreach f,_ZN13WorldRenderer6streamEffi _ZNK3Pak4readEjRSt6vectorIhSaIhEE \
+            _ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh,-Wl,--wrap=$(f))
 LIBS         := -Wl,--start-group $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a -Wl,--end-group
 
 # The AHI audio callback runs in a std::thread. newlib's locks (heap, stdio, per FILE) and per-thread _reent are
@@ -119,8 +123,8 @@ REAL_OBJ   := $(patsubst %,$(BUILD)/amiga/%.o,src/host_amiga.cpp src/amiga_keys.
               $(MGLCLIENT_OBJ) $(AUDIO_OBJ)
 
 game: $(BUILD)/GTACTW
-$(BUILD)/GTACTW: $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(REAL_OBJ) $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a
-	$(CXX) $(LDFLAGS) $(STACK_LD) $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(REAL_OBJ) $(LIBS) -o $@
+$(BUILD)/GTACTW: $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(PROF_OBJ) $(REAL_OBJ) $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a
+	$(CXX) $(LDFLAGS) $(STACK_LD) $(PROF_LD) $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(PROF_OBJ) $(REAL_OBJ) $(LIBS) -o $@
 
 # One grouped rule (&:): the generator writes both files in one run. It scans the port's sources for gl* names.
 GL_SCAN := $(PORT)/third_party/glad/include/glad/gl.h $(ENGINE_SRC) $(GAME_SRC) $(wildcard $(PORT)/src/*/*.h $(PORT)/game/*.h)
@@ -184,8 +188,8 @@ $(BUILD)/ahitone: $(BUILD)/amiga/tests/ahitone.cpp.o $(AUDIO_OBJ) $(STACK_OBJ)
 
 # GTACTW-headless: the game (port/game/main.cpp, its --shot test mode) on the headless host. No screen, input or
 # sound; the logic and the CPU side of drawing run. tools/compare_trace.sh runs it here and on the PC.
-$(BUILD)/GTACTW-headless: $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(HEADLESS_OBJ) $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a
-	$(CXX) $(LDFLAGS) $(STACK_LD) $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(HEADLESS_OBJ) $(LIBS) -o $@
+$(BUILD)/GTACTW-headless: $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(PROF_OBJ) $(HEADLESS_OBJ) $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a
+	$(CXX) $(LDFLAGS) $(STACK_LD) $(PROF_LD) $(MAIN_OBJ) $(PLATFORM_OBJ) $(STACK_OBJ) $(PROF_OBJ) $(HEADLESS_OBJ) $(LIBS) -o $@
 
 $(BUILD)/amiga/%.cpp.o: %.cpp | $(DEPS)/SDL2/include/SDL.h
 	@mkdir -p $(@D)
