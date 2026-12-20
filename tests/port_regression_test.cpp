@@ -684,6 +684,7 @@ struct CollisionTestAccess {
     static void sea(Game& g) { g.collision.cells_.at(2020)->groundMap.assign(400,0); }
     static Collision::Prop garagePlacement(Game& g) {
         auto& p = g.collision.cells_.at(2020)->props[0]; p.kind = 1;
+        g.collision.doorProps_[2020] = {0};   // as Collision::cell indexes a loaded cell's kind-1 placements
         return p;
     }
     static void physical(Game& g,bool on) { g.collision.cells_.at(2020)->propShapes[0].physical=on; }

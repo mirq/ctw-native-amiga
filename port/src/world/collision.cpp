@@ -189,6 +189,8 @@ const Collision::Cell* Collision::cell(int cx, int cy) {
             le::fixn(C.roadNodes.data(), k);
         }
     }
+    for (size_t i = 0; i < C.props.size(); ++i)   // (a placement's kind never changes after loading)
+        if (C.props[i].kind == 1) doorProps_[key].push_back((int)i);
     C.loaded = true;
     return &C;
 }
@@ -239,12 +241,10 @@ const std::vector<Collision::Prop>* Collision::props(int cx, int cy) {
     return C && !C->props.empty() ? &C->props : nullptr;
 }
 
-void Collision::visitLoadedProps(const std::function<void(int,int,int,const Prop&)>& visitor) const {
-    for (const auto& entry : cells_) {
-        if (!entry.second->loaded) continue;
-        const auto& placements = entry.second->props;
-        for (size_t i = 0; i < placements.size(); ++i)
-            visitor(entry.first/100,entry.first%100,(int)i,placements[i]);
+void Collision::visitLoadedDoorProps(const std::function<void(int,int,int,const Prop&)>& visitor) const {
+    for (const auto& entry : doorProps_) {
+        const auto& placements = cells_.at(entry.first)->props;
+        for (int i : entry.second) visitor(entry.first/100,entry.first%100,i,placements[(size_t)i]);
     }
 }
 

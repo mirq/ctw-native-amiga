@@ -59,8 +59,10 @@ public:
     static void cellOfPos(int32_t x, int32_t y, int& cx, int& cy);
 
     struct Prop { uint16_t prop, kind; int16_t heading; uint16_t state; int32_t x, y, z; };   // sPackedPropData; kind 1 uses the garage controller
-    // Visit cached placements without loading distant cells (streamed script controllers use their stable IDs).
-    void visitLoadedProps(const std::function<void(int,int,int,const Prop&)>& visitor) const;
+    // Visit the cached kind-1 placements (the garage doors) without loading distant cells, in cell then placement
+    // order (streamed script controllers use their stable IDs). Indexed when a cell loads: loaded cells are kept,
+    // so a scan of all their props grew with the session (21 ms a tick on the A4000, features/game-logic-perf).
+    void visitLoadedDoorProps(const std::function<void(int,int,int,const Prop&)>& visitor) const;
     static_assert(sizeof(Prop) == 20, "sPackedPropData");
     const std::vector<Prop>* props(int cx, int cy);        // the props of a 50-unit cell (nullptr: none)
     struct CityEmitter { uint8_t type, pad[3]; int32_t x, y, z; };                     // sSectorEmitterData
@@ -164,6 +166,7 @@ private:
 
     std::vector<uint8_t> world_;
     std::map<int, std::unique_ptr<Cell>> cells_;
+    std::map<int, std::vector<int>> doorProps_;   // cell key -> its kind-1 placements, for visitLoadedDoorProps
     const class PropLibrary* propLibrary_ = nullptr;
     std::map<uint32_t, RuntimeShapes> runtimeShapes_;
     friend struct CollisionTestAccess;

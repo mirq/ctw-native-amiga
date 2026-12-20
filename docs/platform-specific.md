@@ -65,6 +65,16 @@ library loads but its init fails (`Radeon9200.chip` is not resident), so `OpenLi
   - `-H disable` allows the game's large allocations; `--` separates vamos' options from the program's.
   - Amiga paths of the host: map volumes with `-V name:/host/dir`; mkdir under PROGDIR: fails in vamos (it has no
     host path for PROGDIR:), which only affects the save directory at exit.
+- **Frame sections** (port/src/os/prof.h, features/game-logic-perf): `PROF_LAP` / `PROF_SCOPE` marks in
+  `Game::run`, `tick`, `render` and `updateWorldObjects`. Off unless a host sets `prof::g_on` (the PC never does:
+  one bool test a mark). The Amiga host turns them on (`CTW_PROF=0`: off) and prints them in the 10 s report, largest
+  first, as ms and calls per rendered frame; Host_Init prints one clock read's cost: 33.4 us on the A4000
+  (`clock_gettime`, timer.device), so the ~60 marks a tick cost ~14 ms a frame at 7 ticks. `tick (all)` at 7 calls a frame
+  means the logic runs at the catch-up cap: `Game::run` simulates at most 0.25 s a frame, 7 ticks of 1/30 s.
+- **Loaded collision cells are never unloaded** (`Collision::cells_` only grows over a session). A per-tick loop over
+  all their props grew with play time: the garage door scan took 21 ms a tick (150 ms a frame) in KEN_A01. It now
+  visits only kind-1 placements, indexed per cell at load (`visitLoadedDoorProps`). Any new code that walks
+  `cells_` per frame has the same problem.
 - **No emulator has the Radeon**: the renderer and the display host run only on the real machine. The workspace
   rule "FS-UAE run on 68000 and 68020 configs" cannot apply to this program (68060 + FPU + 256 MB + RTG only).
 

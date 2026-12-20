@@ -1,0 +1,113 @@
+# Game logic performance on the A4000
+
+## Why
+
+Measured on the A4000 (TF4060, Radeon HD 5450), KEN_A01 gameplay, audio off, after gpu-vertex-work:
+18 frames in 10.3 s (572 ms a frame). The GL bridge takes 195 ms of it (glDrawArrays 117, glBegin 72, swap 6).
+The remaining ~378 ms is outside the bridge and was never timed.
+
+`Game::run` steps the logic at a fixed 30 Hz: `acc` gains the frame's wall time, capped at 0.25 s, and
+`tick()` runs while `acc >= 1/30`. At 572 ms a frame the cap is hit every frame, so **each rendered frame runs
+7 ticks**. The time outside the bridge is therefore 7 x (one tick) + the CPU side of `render()`. A tick that costs
+more than 33 ms on this machine keeps the loop at the cap for good: making the frame faster just runs fewer
+ticks, it does not show up 1:1 in fps. So the numbers to get first are: ticks per frame, the cost of one tick,
+and which parts of a tick cost what.
+
+## Step 0: measure (this change)
+
+A section profiler for the engine, `port/src/os/prof.h`, header only:
+- `PROF_SCOPE("name")` times a C++ scope; `PROF_LAP("name")` gives the time since the previous mark to `name`
+  (the segment that just ended), so a long function is split by inserting one line between its statements.
+- A fixed table of 64 sections, registered on first use through a function-local static. No allocation.
+- Off by default: every mark tests one bool and does nothing else. The PC build never turns it on, so the PC
+  game does exactly what it did (no time reads, no state change).
+- The Amiga host turns it on at start (`CTW_PROF=0` turns it off) and its 10 s report prints the sections
+  merged by name, largest first, as ms per rendered frame and calls per frame, then resets them.
+
+Marks:
+- `Game::run`: laps for the event pump, all of `tick()`'s calls (the tick count), `render()`, the swap.
+- `Game::tick`: a scope for the whole tick; laps after each group of calls in both the on-foot and the
+  in-vehicle path, with the same names in both (traffic, vehicle act, peds, collisions, integrate and damage,
+  projectiles and reactions, world objects, particles, camera, sectors, population, world tick, stream,
+  car generators, far cars and sector GC, sound, plugins, and the front part: fades, HUD text, touch,
+  minigames, events, act structure, mission).
+- `Game::render`: one lap for its CPU work before the world draws and one for the rest at first; split further
+  only if render turns out to be the larger part.
+
+Verified by: the PC build and ctest (unchanged results), `make test` under vamos, a unit test of prof.h
+(off: nothing recorded; on: laps and scopes sum, merge by name), and one gameplay run on the A4000.
+
+## Step 1+: decided from step 0's numbers
+
+Candidates, to be confirmed or dropped by the measurement:
+- **The catch-up cap.** 7 ticks per frame is a property of the host's slowness, not of the game. A port
+  setting that lowers the 0.25 s cap on the Amiga (fewer ticks per frame, the game runs slower than real time
+  when the machine cannot keep up) changes no game logic, only how much wall time is simulated per frame.
+  The PC keeps 0.25 s. This trades game speed for frame rate; it needs the user's agreement.
+- The most expensive subsystem(s) of a tick: profile inside them (the same marks), then optimise the code
+  that runs per entity per tick (allocation in the loop, repeated searches, 64-bit math on the 68060,
+  float/double conversions, `std::map` lookups) while keeping the results bit for bit (the port is 1:1 with
+  the original: no approximations). Each optimisation gets a regression test that compares old and new on
+  synthetic input.
+- Render's CPU side, if it is large.
+
+## Rules kept
+
+PC behaviour bit for bit; Amiga paths gated; no per-frame heap allocation; no game data committed; measured
+on the A4000 before anything is called faster.
+
+## Step 0 measured (A4000, KEN_A01, audio off, 2026-12-20)
+
+`tick (all)` runs 7 times every rendered frame: the cap is hit all the time, as predicted. Gameplay (the
+sinking car, before any fix), ms per rendered frame:
+
+| section | ms/frame |
+|---|---|
+| render (all) | 312 (world.render 234 of it, GL bridge included) |
+| tick (all), 7 ticks | 274 |
+| of which world objects: doors, garages | **151** (21.5 ms a tick) |
+| collideCars, prop impacts | 23 |
+| death, camera | 19 |
+| peds.update | 18 |
+| player advance | 16 |
+
+One clock read costs 33.4 us on the A4000 (`clock_gettime` through timer.device; Host_Init prints it): about
+60 marks a tick x 7 ticks is ~14 ms a frame with the profiler on, and each section carries 33 us a call.
+`CTW_PROF=0` removes it; the fps above are with it on.
+
+## Step 1 done: the garage door scan
+
+`Garages::process(Game&)` called `Collision::visitLoadedProps` every tick: a `std::function` call for every
+placement of every collision cell loaded so far, to find the kind-1 ones (the garage doors). Loaded cells are
+never dropped, so the scan grew with the session. Now `Collision` indexes each cell's kind-1 placements when the
+cell loads and `visitLoadedDoorProps` visits only those, in the same cell and placement order. For any other
+placement `Garages::doorOf` returned -1 and the visitor did nothing, so the garages see exactly what they saw.
+Engine and game code, PC included: same behaviour, less work.
+
+| | before | after |
+|---|---|---|
+| doors, garages | 150.7 ms/frame | 7.9 ms/frame |
+| tick (all) | 274 ms/frame | 128 ms/frame |
+| gameplay | 1.4-1.8 fps | 2.0-2.5 fps |
+| city cutscene | 3.1-3.4 fps | 5.4-5.7 fps |
+| from start to gameplay | ~614 s | ~545 s |
+
+## Next (from these numbers)
+
+- Render is now the larger half (324 ms, world.render 248 of it with the GL bridge's ~190): the per-draw cost in
+  the driver (about 1.5 ms a lit draw) and the 31 ms `renderLights` glBegin block.
+- Logic, 128 ms a frame (18 ms a tick x 7): collisions 22, camera 20, player advance 16, peds 12 per frame;
+  each needs marks inside before anything is changed.
+- The catch-up cap: unchanged; any change to it changes game speed and needs the user's agreement.
+
+## Review log
+
+- Plan review 1 (Claude Sonnet standing in for GLM/Sol): the 7-tick reasoning holds. Applied: no guard on the
+  mark statics (constant-initialised `int`, registered on first use), names merged at registration, the table
+  overflow counted, the clock read's cost printed, the on-foot input split from the player's movement. Not applied:
+  "laps lose time across tick boundaries": `tick (all)` is a scope with its own start time, and `run` marks before
+  render.
+- Code review 2 (garage door index): no findings; a test that injects a kind-1 prop into `cells_` directly
+  must seed `doorProps_` too (done in the one fixture that does).
+- Code review 1 (profiler): applied the lap before the early return after leaving a car and the mark before the
+  first frame; the swap lap renamed to say the report is in it.

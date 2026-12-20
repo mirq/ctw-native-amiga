@@ -177,7 +177,7 @@ void Garages::process(Game& game) {
     }
     collision_ = &game.collision;
     std::set<uint64_t> seen;
-    game.collision.visitLoadedProps([&](int cx,int cy,int index,const Collision::Prop& p) {
+    game.collision.visitLoadedDoorProps([&](int cx,int cy,int index,const Collision::Prop& p) {
         const int id = p.state ? -1 : doorOf(p);
         if (id < 0) return;
         const uint64_t key = (uint64_t)(cx*100+cy) << 32 | (uint32_t)index;
