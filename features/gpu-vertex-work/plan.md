@@ -224,3 +224,53 @@ Minors applied:
 - `cullDraw` is counted in the per-draw cost.
 - The normal stream is fixed as a new record type with 18 dwords.
 - The fake driver covers the hint, and the ctests run in ctest.
+
+## Measured (A4000, HD 5450, Evergreen minigl68k ctw-dynamic-colors, audio off, kena01), 2026-12-20
+
+### Step 0: where the glBegin time went
+
+City cutscene, 13 frames per 10 s, 1.28 fps; the 10 s report's glBegin sites, resolved with nm:
+
+| site | per frame | vertices/frame | us/vertex |
+|---|---|---|---|
+| `Vehicle::render` | 172 ms | 5,000 | 34 |
+| `PropLibrary::drawModel` | 170 ms | 5,100 | 33 |
+| `WorldRenderer::renderWater` | 162 ms | 13,400 | 12 |
+| everything else | < 20 ms | | |
+
+`CharacterModel::draw` was not among the top 8: peds are sprites here, so step 3 (character skinning) does not pay
+for this scene and was not started. Each batched vertex costs ~5 us in MiniGL itself (the copy into the VRAM ring
+over the PCI bridge), so the plan's order changed: vertices that are not sent at all come first.
+
+### Results
+
+| change | city cutscene | glBegin vertices/frame |
+|---|---|---|
+| start | 1.22-1.30 fps | ~24,000 |
+| attributes not forwarded inside batched blocks | 1.25-1.44 fps | ~24,000 |
+| + props and vehicles resident (step 2) | 1.8-2.18 fps | ~14,600 |
+| + water tiles outside the view not sent | **2.73-2.98 fps** | ~2,000 |
+
+In gameplay after the cutscene (0.8-1.0 fps), glDrawArrays now takes ~540 ms a frame: 63,000 vertices in 73 draws,
+and nearly every lit range is lit again each frame ("kept 0, lit again ~600" per 10 s). The bridge lights them on
+the CPU, because the light colour and the view change. Step 1 (lighting in the vertex shader) is the next item.
+
+Code review 1 (Claude Sonnet standing in for GLM/Sol): no blockers. These were applied:
+- the PC no longer calls glIsEnabled per batch;
+- an empty model gets no buffer;
+- the bridge test is exact (attribute calls == 3).
+
+These were noted:
+- A resident draw leaves the client arrays off and buffer 0 bound. Every array draw in the game sets its own state
+  first, and no model is drawn inside the world's array window.
+- The first draw of a model creates a buffer, and the bridge then forgets the resident spans (`egForget`): a
+  one-time hitch per model.
+- The lit cache relights each instance with its own orientation: the gain of step 2 is the transform and the bus
+  bytes, not the lighting (that is step 1).
+
+Code review 2 (water culling, Claude Sonnet): no blockers, no majors.
+- Strip joins: verified degenerate whichever tiles are skipped.
+- The P x V product: verified column-major.
+- The clip test: exact, so conservative.
+- Minors applied: the test comment; the includes in host_amiga.cpp.
+- Minor not applied: the P x V product inline in renderWater has no test of its own.

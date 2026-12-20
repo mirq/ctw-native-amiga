@@ -31,7 +31,7 @@ target_include_directories(glad PUBLIC third_party/glad/include)
 # ---- engine: everything shared by the showcase and the game (src/) ----------------------------------------
 add_library(ctw_engine STATIC
     src/os/os_sdl.cpp src/os/wad.cpp src/os/gamefs.cpp src/os/dxtbin.cpp src/os/pak.cpp src/os/datafile.cpp
-    src/gfx/spriteset.cpp src/gfx/font.cpp src/gfx/model.cpp src/gfx/character.cpp src/gfx/texload.cpp src/gfx/assets.cpp src/gfx/stb_impl.cpp src/gfx/uifont.cpp src/gfx/pedsprites.cpp src/gfx/rendertables.cpp src/gfx/gametext.cpp
+    src/gfx/spriteset.cpp src/gfx/font.cpp src/gfx/model.cpp src/gfx/modelgpu.cpp src/gfx/character.cpp src/gfx/texload.cpp src/gfx/assets.cpp src/gfx/stb_impl.cpp src/gfx/uifont.cpp src/gfx/pedsprites.cpp src/gfx/rendertables.cpp src/gfx/gametext.cpp
     src/text/gxt.cpp src/audio/audio.cpp src/video/movie.cpp
     src/world/worldmap.cpp src/world/buildingswaps.cpp src/world/timecycle.cpp src/world/worldrenderer.cpp src/world/collision.cpp src/world/collisionsweep.cpp src/world/props.cpp)
 target_include_directories(ctw_engine PUBLIC src third_party/stb third_party/minimp3)
@@ -315,6 +315,12 @@ if(BUILD_TESTING)
     add_executable(mulhigh64test ../tests/mulhigh64_test.cpp)
     target_include_directories(mulhigh64test PRIVATE game)
     add_test(NAME mulhigh64 COMMAND mulhigh64test)
+    add_executable(modelgputest ../tests/model_gpu_test.cpp)
+    target_link_libraries(modelgputest PRIVATE ctw_engine)
+    add_test(NAME model_gpu COMMAND modelgputest)
+    add_executable(watercultest ../tests/water_cull_test.cpp)
+    target_link_libraries(watercultest PRIVATE ctw_engine)
+    add_test(NAME water_cull COMMAND watercultest)
     add_executable(letest ../tests/le_test.cpp)
     target_include_directories(letest PRIVATE src)
     add_test(NAME le COMMAND letest)

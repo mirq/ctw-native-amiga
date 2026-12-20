@@ -8,6 +8,7 @@
 #define _AMIGA_GL_MINIGL_EMUL_H_
 
 #include <cstddef>
+#include <cstdio>
 
 // Fills every glad_gl* pointer the port uses. Call once, after MiniGL is open and its context exists (the state
 // shadow is seeded from the context) and before the first GL call. Needs the generated GlNull_InstallDefaults().
@@ -34,9 +35,13 @@ void GlMiniGL_SetEvergreenHints(bool on);
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw, unsigned long* batched);
 // Lit buffer ranges served from the kept colours, and lit again, since the last call.
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);
+// Seconds glDrawArrays spent lighting vertices on the CPU, and how many it lit, since the last call.
+void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts);
 // glDrawArrays calls that reached MiniGL (after culling) and their vertices, since the last call.
 void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts, unsigned long* imBlocks, unsigned long* imVerts);
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);
+// The 8 glBegin call sites with the most time from Begin to End since the last call, one line each.
+void GlMiniGL_SiteStats(FILE* out, double now);
 
 // Texture names handed out by MiniGL (its limit is 2047 live names): live now, the highest count seen, and how many
 // names glGenTextures could not supply (the game then holds name 0).

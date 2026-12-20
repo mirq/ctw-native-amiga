@@ -14,6 +14,8 @@
 // button (WFLG_RMBTRAP), so MENUDOWN/UP arrive as mouse buttons.
 //
 // Not ported: joystick / CD32 pad (lowlevel.library ReadJoyPort -> HostInput_SetPad). TODO, a second step.
+#include "gfx/modelgpu.h"
+#include "world/worldrenderer.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +46,8 @@ void GlMiniGL_Install();   // gl_minigl_emul.cpp: the GL table over MiniGL; call
 void GlMiniGL_SetCpuLighting(bool on);   // gl_minigl_emul.cpp: GL lighting computed by the bridge
 void GlMiniGL_SetEvergreenHints(bool on);   // gl_minigl_emul.cpp: Evergreen's resident arrays
 void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit);   // gl_minigl_emul.cpp
+void GlMiniGL_SiteStats(FILE* out, double now);   // gl_minigl_emul.cpp
+void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts);   // gl_minigl_emul.cpp
 void GlMiniGL_TimeStats(double* tex, double* buf, double* draw, double* im, double* imDraw,
                         unsigned long* batched);   // gl_minigl_emul.cpp
 void GlMiniGL_CullStats(unsigned long* drawn, unsigned long* culled);   // gl_minigl_emul.cpp
@@ -248,6 +252,12 @@ bool Host_Init(const char* title, int w, int h) {
         bool hints = id && strstr(id, "Evergreen");
         if (const char* e = envOrNull("CTW_EGHINTS")) hints = strcmp(e, "0") != 0;
         GlMiniGL_SetEvergreenHints(hints);
+        // static model batches as resident buffers drawn with their node matrix (features/gpu-vertex-work step 2),
+        // with the hints only (the buffers stay in VRAM). CTW_RESIDENT=0: the game's per-vertex loops.
+        bool resident = hints;
+        if (const char* e = envOrNull("CTW_RESIDENT")) resident = strcmp(e, "0") != 0;
+        Model_SetResident(resident);
+        WorldRenderer_SetWaterCulling(resident);
     }
 
     g_win = (struct Window*)mglGetInputWindowHandle();
@@ -349,6 +359,7 @@ void Host_Shutdown() {
         AmigaMalloc_TakeStats(&heap);
         std::fprintf(stderr, "heap: %lu KB from the system, %lu KB free kept, %lu refused (largest %lu bytes)\n",
                      heap.systemBytes / 1024, heap.retainedBytes / 1024, heap.systemRefused, heap.largestRefused);
+        Model_SetResident(false);   // models freed after this keep their buffer names: the bridge frees the buffers
         GlMiniGL_Shutdown();
         mglDeleteContext();
         g_context = false;
@@ -411,6 +422,13 @@ void OS_ScreenSwapBuffers() {
                      tDraw, tIm, batched, tImDraw, g_swapTime);
         std::fprintf(stderr, "[%.0f s] the sound mixer (audio thread): %.1f s\n", now, AudioAhi_TakeCallbackSeconds());
         g_swapTime = 0;
+        GlMiniGL_SiteStats(stderr, now);
+        {
+            double litS = 0;
+            unsigned long litV = 0;
+            GlMiniGL_LitSeconds(&litS, &litV);
+            std::fprintf(stderr, "[%.0f s] CPU lighting in glDrawArrays: %.1f s, %lu vertices\n", now, litS, litV);
+        }
         std::fprintf(stderr, "[%.0f s] %lu frames in %.1f s: %.2f fps; per frame %lu glDrawArrays (%lu vertices), %lu "
                      "glBegin (%lu vertices); lit ranges kept %lu, lit again %lu\n", now, frames, now - lastReport,
                      frames / (now - lastReport), calls / frames, verts / frames, blocks / frames, imVerts / frames,

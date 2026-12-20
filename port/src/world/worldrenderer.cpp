@@ -118,6 +118,28 @@ bool WorldRenderer::stream(float x, float y, int budget) {
 
 // ---------------------------------------------------------------------------------------------- water
 // Sea (cWaterBlock: z -7.5, UV scroll, tile UV size 0x800) and lake (cLakeBlock: z -2.5, no scroll, 0x1000).
+static bool g_waterCull = false;
+void WorldRenderer_SetWaterCulling(bool on) { g_waterCull = on; }
+
+// True when the 20 x 20 tile around (cx, cy) at height z lies wholly outside one clip plane of mvp (column-major).
+bool WorldRenderer_TileOutside(const float* m, float cx, float cy, float z) {
+    unsigned all = 0x3F;   // bit per plane: -x, +x, -y, +y, near, far; cleared by a corner inside it
+    for (int k = 0; k < 4; ++k) {
+        const float x = cx + ((k & 1) ? 10.f : -10.f), y = cy + ((k & 2) ? 10.f : -10.f);
+        float c[4];
+        for (int r = 0; r < 4; ++r) c[r] = m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r];
+        unsigned out = 0;
+        if (c[0] < -c[3]) out |= 1;
+        if (c[0] > c[3]) out |= 2;
+        if (c[1] < -c[3]) out |= 4;
+        if (c[1] > c[3]) out |= 8;
+        if (c[2] < -c[3]) out |= 16;
+        if (c[2] > c[3]) out |= 32;
+        all &= out;
+    }
+    return all != 0;
+}
+
 static int fastsin(int a) { return (int)(sinf((float)a * 9.587378e-05f) * 4096.f); }
 
 void WorldRenderer::processUVs(WaterBlock& w) {   // cWaterRenderBlock::ProcessUVs (+ cWaterBlock scroll)
@@ -153,10 +175,21 @@ void WorldRenderer::renderWater(const WaterBlock& w, bool sea, uint32_t colour) 
         {-1, -1, 0}, {-1, -1, 0}, {0, -1, 1}, {-1, 0, 2}, {0, 0, 3}, {-1, 1, 4}, {0, 1, 5}, {0, 1, 5},
         {0, -1, 6},  {0, -1, 6},  {1, -1, 7}, {0, 0, 8},  {1, 0, 9}, {0, 1, 10}, {1, 1, 11}, {1, 1, 11}};
     glColor4f((colour & 0xFF) / 255.f, (colour >> 8 & 0xFF) / 255.f, (colour >> 16 & 0xFF) / 255.f, 0xC8 / 255.f);
+    float mvp[16];
+    if (g_waterCull) {   // projection x modelview, once per call
+        float P[16], V[16];
+        glGetFloatv(GL_PROJECTION_MATRIX, P);
+        glGetFloatv(GL_MODELVIEW_MATRIX, V);
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                mvp[c * 4 + r] = P[r] * V[c * 4] + P[4 + r] * V[c * 4 + 1] + P[8 + r] * V[c * 4 + 2] + P[12 + r] * V[c * 4 + 3];
+    }
     glBegin(GL_TRIANGLE_STRIP);
     for (auto& kv : blocks_)
         for (const WaterPatch& p : kv.second->mesh.water) {
             if (p.sea != sea) continue;
+            // a tile is 16 strip vertices (even): skipping one keeps the winding of the tiles after it
+            if (g_waterCull && WorldRenderer_TileOutside(mvp, p.cx, p.cy, p.z)) continue;
             for (const auto& s : kStrip) {
                 glTexCoord2f(w.uv[s.uv * 2] / 2048.f, w.uv[s.uv * 2 + 1] / 2048.f);
                 glVertex3f(p.cx + s.dx * 10.f, p.cy + s.dy * 10.f, p.z);

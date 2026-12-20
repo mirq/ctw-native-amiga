@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// See LICENSE in the repository root.
+// Resident model batches (features/gpu-vertex-work, step 2): a static model's batches as one buffer object, each
+// batch drawn with its node matrix on the modelview stack, instead of transforming every vertex on the CPU every
+// frame. Off unless the host turns it on (the Amiga host does); the immediate loops stay the reference and the
+// fallback, and the PC build never takes this path.
+#pragma once
+#include "gfx/model.h"
+#include <vector>
+
+void Model_SetResident(bool on);
+bool Model_Resident();
+
+// The triangles of batch b in model space, as PropLibrary::drawModel and Vehicle::render emit them before the node
+// matrix: per vertex x y z (times scale), nx ny nz (/ 32767), u v (/ 2048); the stitched strip's odd triangles
+// with their 2nd and 3rd vertices swapped, triangles with two equal positions skipped. Appends to out.
+void Model_BatchTriangles(const Model& m, const ModelBatch& b, std::vector<float>& out);
+
+// The node matrix as an OpenGL column-major 4x4 (the loops' pp[r] = r[r][c] * q[c] + t[r]).
+void Model_NodeToGl(const NodeMatrix& n, float out[16]);
+
+// True when GL's normal transform of this node equals the loops' (n' = R n): R a rotation, or a rotation times a
+// uniform scale when GL_NORMALIZE is on.
+bool Model_NodeNormalsMatch(const NodeMatrix& n, bool normalize);
+
+// Draws batch index bi of m resident with node matrix `node` (the current GL state is the batch's). False when it
+// cannot (off, the node fails Model_NodeNormalsMatch): the caller then draws the batch with its loop.
+bool Model_DrawBatchResident(const Model& m, size_t bi, const NodeMatrix& node, bool normalize);

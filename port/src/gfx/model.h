@@ -16,6 +16,7 @@
 // A batch is transformed by node matrix `node` (node 0 = the model itself; node k>0 = node block k-1: wheels, rotors, ...).
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 struct ModelVertex { int16_t x, y, z, nx, ny, nz, u, v; };
@@ -40,5 +41,6 @@ struct Model {
     std::vector<ModelBatch> batches;
     std::vector<NodeMatrix> nodes;   // local matrices: nodes[0] = identity (root), nodes[k] = node block k-1
     std::vector<NodeMatrix> world;   // nodes resolved through their parents (model space)
+    mutable std::shared_ptr<void> gpu;   // the resident batches (gfx/modelgpu.cpp), built at the first resident draw
     bool parse(const std::vector<uint8_t>& raw);
 };

@@ -24,6 +24,12 @@ struct WorldCamera {
     void lookAt(const float target[3]);
 };
 
+// Water tiles wholly outside the view are not sent (features/gpu-vertex-work): the same picture, a fraction of the
+// per-vertex work. Off unless the host turns it on (the Amiga host does); the PC sends every tile as the game did.
+void WorldRenderer_SetWaterCulling(bool on);
+// The test: the 20 x 20 tile around (cx, cy) at z wholly outside one clip plane of mvp (column-major).
+bool WorldRenderer_TileOutside(const float* mvp, float cx, float cy, float z);
+
 class WorldRenderer {
 public:
     bool init(const std::string& dataDir);

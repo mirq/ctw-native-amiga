@@ -129,6 +129,7 @@ static void f_Color4f(GLcontext c, GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
     (void)c;
     fk.color[0] = r; fk.color[1] = g; fk.color[2] = b; fk.color[3] = a;
+    ++fk.attrCalls;
 }
 static void f_Color4ub(GLcontext c, GLubyte r, GLubyte g, GLubyte b, GLubyte a)
 {
@@ -139,12 +140,14 @@ static void f_TexCoord2f(GLcontext c, GLfloat s, GLfloat t)
 {
     (void)c;
     fk.tc[0] = s; fk.tc[1] = t;
+    ++fk.attrCalls;
 }
 static void f_TexCoord2fv(GLcontext c, GLfloat *v) { f_TexCoord2f(c, v[0], v[1]); }
 static void f_Normal3fv(GLcontext c, GLfloat *v)
 {
     (void)c;
     fk.normal[0] = v[0]; fk.normal[1] = v[1]; fk.normal[2] = v[2];
+    ++fk.attrCalls;
 }
 static void f_VertexPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)s; (void)t; (void)st; fk.vptr = p; }
 static void f_NormalPointer(GLcontext c, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)t; (void)st; fk.nptr = p; }

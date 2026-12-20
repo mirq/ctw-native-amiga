@@ -6,6 +6,7 @@
 #include <cstring>
 
 bool Model::parse(const std::vector<uint8_t>& b) {
+    gpu.reset();
     verts.clear();
     batches.clear();
     nodes.clear();

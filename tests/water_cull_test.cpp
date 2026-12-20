@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// See LICENSE in the repository root.
+// WorldRenderer_TileOutside (features/gpu-vertex-work): a water tile is skipped only when all four corners lie
+// outside one clip plane, so no tile that shows a pixel is dropped. Synthetic orthographic and perspective views.
+#include "world/worldrenderer.h"
+#include <cstdio>
+
+static int g_fail = 0, g_checks = 0;
+#define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fail; std::printf("FAILED line %d: %s\n", __LINE__, #c); } } while (0)
+
+int main() {
+    // orthographic: x, y in [-100, 100] map to clip [-1, 1], z in [-100, 100]
+    const float o[16] = {0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 1};
+    CHECK(!WorldRenderer_TileOutside(o, 0, 0, 0));        // centre
+    CHECK(!WorldRenderer_TileOutside(o, 105, 0, 0));      // straddles the right edge (corner at 95)
+    CHECK(WorldRenderer_TileOutside(o, 111, 0, 0));       // wholly right
+    CHECK(WorldRenderer_TileOutside(o, 0, -111, 0));      // wholly below
+    CHECK(WorldRenderer_TileOutside(o, 0, 0, 150));       // beyond the far plane
+    // overlaps the corner of the view (its corner at 95, 95 is inside): kept
+    CHECK(!WorldRenderer_TileOutside(o, 105, 105, 0));
+    // perspective looking down -z (gluPerspective 90 deg, aspect 1, near 1, far 1000)
+    const float n = 1, f = 1000;
+    const float p[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0};
+    CHECK(!WorldRenderer_TileOutside(p, 0, 0, -50));      // ahead
+    CHECK(WorldRenderer_TileOutside(p, 0, 0, 50));        // behind the camera
+    CHECK(WorldRenderer_TileOutside(p, 200, 0, -50));     // far to the side (|x| > |w|)
+    CHECK(!WorldRenderer_TileOutside(p, 55, 0, -50));     // its near corner at x = 45 is inside
+    std::printf("water_cull_test: %d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

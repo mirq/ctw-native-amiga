@@ -4,6 +4,7 @@
 #include "props.h"
 #include "os/le.h"
 #include "gfx/assets.h"
+#include "gfx/modelgpu.h"
 #include "os/pak.h"
 #include <glad/gl.h>
 #include <algorithm>
@@ -237,6 +238,8 @@ void PropLibrary::drawModel(const Model& model, const float M[16]) {
             if (tex) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex); } else glDisable(GL_TEXTURE_2D);
             glColor4f(1, 1, 1, (float)((b.alpha + b.alpha * 31) >> 8) / 31.f);
             const NodeMatrix& nm = m->world[b.node < m->world.size() ? b.node : 0];
+            if (Model_Resident() &&   // (off on PC: no extra GL query there)
+                Model_DrawBatchResident(*m, (size_t)(&b - m->batches.data()), nm, glIsEnabled(GL_NORMALIZE))) continue;
             glBegin(GL_TRIANGLES);
             for (uint32_t i = 2; i < b.count; ++i) {   // stitched triangle strip, degenerate triangles skipped
                 const ModelVertex* v[3] = {&m->verts[b.firstVertex + i - 2], &m->verts[b.firstVertex + i - 1], &m->verts[b.firstVertex + i]};

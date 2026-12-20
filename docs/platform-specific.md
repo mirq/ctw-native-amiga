@@ -119,6 +119,20 @@ fake in amiga/tests/gl_bridge_fake.c enforces them in `make test`.
   them and counts failures, printed at exit). Largest level 2048x2048. 2 texture units.
 - **No glGetTexImage, shaders, framebuffer objects or VBOs:** emulated or failed as the null GL does (VBOs are
   fast-RAM copies behind client pointers).
+- **Vertex bytes cost more than vertex arithmetic** (features/gpu-vertex-work, measured on the A4000 + HD 5450):
+  every vertex MiniGL streams is copied into its VRAM ring over the Prometheus PCI bridge. A batched Begin/End
+  vertex costs ~5 us there, and 10-35 us in total with the game's own per-vertex loop. So, on the Amiga host:
+  - static model batches (props, vehicles) are buffer objects drawn with their node matrix
+    (`port/src/gfx/modelgpu.cpp`, `CTW_RESIDENT=0` to turn off). They stay resident in VRAM under the Evergreen
+    static hint.
+  - water tiles wholly outside the view are not sent (`WorldRenderer_SetWaterCulling`).
+  - inside a batched Begin/End block, glColor/glTexCoord/glNormal stay in the bridge; MiniGL gets the last values at
+    glEnd.
+  - every 10 s the log names the 8 glBegin call sites that cost most (`glBegin site w_Begin+N`). Resolve N with
+    `m68k-amigaos-nm` relative to `GlMiniGL_SiteStats` (the binary has no local symbols; w_Begin's offset comes from
+    `build/amiga/src/gl_minigl_emul.cpp.o`).
+- **fetch resumes:** `PI0:ctw/fetch` runs `wget -c`; delete an old `DH1:ctw/GTACTW.new` first, or the new file is
+  the old one's head plus the new one's tail. Check `DH1:ctw/crc32` against the PC.
 
 ## Texture data (amiga/tools/prepare_amiga.py)
 - **16-bit contract:** the converted game.pak holds textures as 565 (0x8363, opaque) or 4444 (0x8033, alpha), plus

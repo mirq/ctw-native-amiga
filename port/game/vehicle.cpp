@@ -6,6 +6,7 @@
 #include "lookups.h"
 #include "gfx/assets.h"
 #include "gfx/model.h"
+#include "gfx/modelgpu.h"
 #include "os/pak.h"
 #include "world/collision.h"
 #include "particles.h"
@@ -2390,6 +2391,7 @@ void Vehicle::render(const Model* m) const {
             float alpha = (float)((b.alpha + b.alpha * 31) >> 8) / 31.f;
             glColor4f(1, 1, 1, alpha);
             const NodeMatrix& nm = (*W)[b.node < W->size() ? b.node : 0];
+            if (Model_DrawBatchResident(*m, (size_t)(&b - m->batches.data()), nm, true)) continue;   // GL_NORMALIZE: on above
             glBegin(GL_TRIANGLES);
             for (uint32_t i = 2; i < b.count; ++i) {
                 const ModelVertex* v[3] = {&m->verts[b.firstVertex + i - 2], &m->verts[b.firstVertex + i - 1], &m->verts[b.firstVertex + i]};

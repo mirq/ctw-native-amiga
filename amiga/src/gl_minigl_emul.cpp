@@ -58,6 +58,8 @@ constexpr GLenum kGlTexture0 = 0x84C0;
 // Seconds spent in texture uploads, buffer uploads, glDrawArrays and glBegin..glEnd (GlMiniGL_TimeStats): where a
 // frame goes on the real machine. timer.device per call (microseconds): only around calls a frame has dozens of.
 double g_tTex = 0, g_tBuf = 0, g_tDraw = 0, g_tIm = 0, g_tImStart = 0, g_tImDraw = 0;
+double g_tLit = 0;   // the part of glDrawArrays spent lighting vertices on the CPU (GlMiniGL_LitSeconds)
+unsigned long g_litVerts = 0;   // vertices lit on the CPU for glDrawArrays
 unsigned long g_imBatched = 0;   // Begin/End blocks drawn as one array
 double nowSec() {   // CLOCK_MONOTONIC: timer.device's microsecond counter (as amiga_os.cpp's OS_TimeAccurate)
     timespec t{};
@@ -161,37 +163,40 @@ void GLAD_API_PTR w_Disable(GLenum cap) {
 GLboolean GLAD_API_PTR w_IsEnabled(GLenum cap) { return capEnabled(cap) ? GL_TRUE : GL_FALSE; }
 
 // ------------------------------------------------------------------------------------------ current attributes
+// Inside a batched Begin/End block (g_imBatch) the attributes only go into the shadow: the block is drawn from its
+// own arrays, and MiniGL gets the last values once at glEnd (a library call per attribute per vertex saved).
+extern bool g_imBatch;
 void GLAD_API_PTR w_Color3f(GLfloat a, GLfloat b, GLfloat c) {
     g.color[0] = a; g.color[1] = b; g.color[2] = c; g.color[3] = 1;
-    r.Color3f(a, b, c);
+    if (!g_imBatch) r.Color3f(a, b, c);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4f(GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
     g.color[0] = a; g.color[1] = b; g.color[2] = c; g.color[3] = d;
-    r.Color4f(a, b, c, d);
+    if (!g_imBatch) r.Color4f(a, b, c, d);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color3ub(GLubyte a, GLubyte b, GLubyte c) {
     g.color[0] = a / 255.0f; g.color[1] = b / 255.0f; g.color[2] = c / 255.0f; g.color[3] = 1;
-    r.Color3ub(a, b, c);
+    if (!g_imBatch) r.Color3ub(a, b, c);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4ub(GLubyte a, GLubyte b, GLubyte c, GLubyte d) {
     g.color[0] = a / 255.0f; g.color[1] = b / 255.0f; g.color[2] = c / 255.0f; g.color[3] = d / 255.0f;
-    r.Color4ub(a, b, c, d);
+    if (!g_imBatch) r.Color4ub(a, b, c, d);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4ubv(const GLubyte* v) {
     g.color[0] = v[0] / 255.0f; g.color[1] = v[1] / 255.0f; g.color[2] = v[2] / 255.0f; g.color[3] = v[3] / 255.0f;
-    r.Color4ubv(v);
+    if (!g_imBatch) r.Color4ubv(v);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_TexCoord2f(GLfloat s, GLfloat t) {
     g.tc[0] = s; g.tc[1] = t;
-    r.TexCoord2f(s, t);
+    if (!g_imBatch) r.TexCoord2f(s, t);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_TexCoord2fv(const GLfloat* v) {
     g.tc[0] = v[0]; g.tc[1] = v[1];
-    r.TexCoord2fv(v);
+    if (!g_imBatch) r.TexCoord2fv(v);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Normal3fv(const GLfloat* v) {
     g.normal[0] = v[0]; g.normal[1] = v[1]; g.normal[2] = v[2];
-    r.Normal3fv(v);
+    if (!g_imBatch) r.Normal3fv(v);   // batched: sent once at glEnd
 }
 
 // ------------------------------------------------------------------------------------------ Begin / End split
@@ -220,7 +225,7 @@ Immediate g_im;
 // MiniGL's fast array path, instead of four calls per vertex into its per-vertex path (measured on the A4000: about
 // 50 us a vertex that way, 24,000 vertices a frame).
 struct IVtx { float p[3]; unsigned char argb[4]; float t[2]; };   // 24 bytes, MiniGL's strides stay 4-aligned
-bool g_imBatch = false;
+bool g_imBatch = false;   // (declared above, with the attribute setters)
 std::vector<IVtx> g_imBuf;   // grows to the largest block, kept
 
 void imSetup(GLenum mode) {
@@ -322,9 +327,23 @@ inline void imAdd(float x, float y, float z) {
 bool imBatchable(GLenum mode, bool lit);   // below, with the Evergreen hints
 void imBatchDraw();
 
+// glBegin call sites (GlMiniGL_SiteStats): where the immediate-mode time goes. A fixed table, no allocation.
+struct Site { uintptr_t pc; unsigned long blocks, verts; double sec; };
+constexpr int kSites = 32;
+Site g_sites[kSites];
+int g_siteCur = -1;
+unsigned long g_siteVerts0 = 0;
+
 void GLAD_API_PTR w_Begin(GLenum mode) {
     ++g_imBlocks;
     g_tImStart = nowSec();
+    {
+        const uintptr_t pc = (uintptr_t)__builtin_return_address(0);
+        g_siteCur = -1;
+        for (int i = 0; i < kSites; ++i)
+            if (g_sites[i].pc == pc || !g_sites[i].pc) { g_sites[i].pc = pc; g_siteCur = i; break; }
+        g_siteVerts0 = g_imVerts;
+    }
     const bool lit = litPrepare();   // colour per vertex: the current colour may change inside the block
     imSetup(mode);
     g_im.lit = lit;
@@ -340,10 +359,20 @@ void GLAD_API_PTR w_End() {
         ++g_imBatched;
         Timed timed(g_tImDraw);
         imBatchDraw();
+        r.TexCoord2f(g.tc[0], g.tc[1]);   // the attributes the block's calls did not send (the colour: imBatchDraw)
+        r.Normal3fv(g.normal);
+        if (g_imBuf.empty()) r.Color4f(g.color[0], g.color[1], g.color[2], g.color[3]);
     } else {
         r.End();
     }
-    g_tIm += nowSec() - g_tImStart;
+    const double dt = nowSec() - g_tImStart;
+    g_tIm += dt;
+    if (g_siteCur >= 0) {
+        Site& st = g_sites[g_siteCur];
+        ++st.blocks;
+        st.verts += g_imVerts - g_siteVerts0;
+        st.sec += dt;
+    }
     if (g_im.lit) {
         g_im.lit = false;
         r.Enable(GL_LIGHTING);
@@ -811,6 +840,8 @@ bool litArrays(GLint first, GLsizei count) {
             ++g_litReused;
         } else {
             ++g_litRelit;
+            Timed timed(g_tLit);
+            g_litVerts += end - (size_t)first;
             if (++g_litStamp == 0) ++g_litStamp;   // 0: never lit
             for (size_t i = (size_t)first; i < end; ++i) {
                 litVertexK((const float*)((const unsigned char*)np + i * step), K, g.color, out + i * 4);
@@ -826,6 +857,8 @@ bool litArrays(GLint first, GLsizei count) {
         if (g_lit.colors.size() < end * 4) g_lit.colors.resize(end * 4);
         out = g_lit.colors.data();
         float c[4];
+        Timed timed(g_tLit);
+        g_litVerts += end - (size_t)first;
         if (!perVertex) litVertex(g.normal, g.color, c);   // one normal for every vertex
         for (size_t i = (size_t)first; i < end; ++i) {
             if (perVertex) litVertex((const float*)((const unsigned char*)np + i * step), g.color, c);
@@ -1724,10 +1757,29 @@ void GlMiniGL_LitStats(unsigned long* reused, unsigned long* relit) {
     *relit = g_litRelit;
     g_litReused = g_litRelit = 0;
 }
+void GlMiniGL_LitSeconds(double* seconds, unsigned long* verts) {
+    *seconds = g_tLit;
+    *verts = g_litVerts;
+    g_tLit = 0;
+    g_litVerts = 0;
+}
 void GlMiniGL_SetEvergreenHints(bool on) {
     g_egHints = on;
     g_egStaticOn = false;
     if (on) g_mglx.Hint(kEgHintDynamicColors, GL_NICEST);   // the CPU-lit colours are rewritten every draw
+}
+void GlMiniGL_SiteStats(FILE* out, double now) {
+    for (int k = 0; k < 8; ++k) {   // the 8 most expensive sites, as offsets from w_Begin (resolve with nm)
+        int best = -1;
+        for (int i = 0; i < kSites; ++i)
+            if (g_sites[i].pc && g_sites[i].sec > 0 && (best < 0 || g_sites[i].sec > g_sites[best].sec)) best = i;
+        if (best < 0) break;
+        Site& st = g_sites[best];
+        std::fprintf(out, "[%.0f s] glBegin site w_Begin%+ld: %.2f s, %lu blocks, %lu vertices\n", now,
+                     (long)(st.pc - (uintptr_t)&w_Begin), st.sec, st.blocks, st.verts);
+        st.sec = -st.sec;   // printed: skipped by the next rounds, cleared below
+    }
+    for (Site& st : g_sites) { st.blocks = st.verts = 0; st.sec = 0; }
 }
 void GlMiniGL_DrawStats(unsigned long* calls, unsigned long* verts, unsigned long* imBlocks, unsigned long* imVerts) {
     *calls = g_drawCalls;

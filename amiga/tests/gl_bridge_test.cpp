@@ -1354,6 +1354,21 @@ void testImmediateBatch() {
     CHECK(fk.ctype == kMglUbyteArgb && fk.colorArray == 0);   // ARGB at the draw, off after
     CHECK(fk.vptr == gameVerts);   // the game's vertex array is back
     CHECK(fk.color[2] == 1.0f && fk.color[3] == 0.5f);   // the current colour is the last one set
+    // inside a batched block the attributes stay in the bridge; MiniGL gets the last ones once, at glEnd
+    fk_reset();
+    glBegin(GL_TRIANGLES);
+    const float n0[3] = {0, 0, 1}, n1[3] = {0, 1, 0};
+    glNormal3fv(n0); glTexCoord2f(0.1f, 0.2f); glColor4f(0.2f, 0.4f, 0.6f, 1.0f); glVertex3f(0, 0, 0);
+    glNormal3fv(n1); glTexCoord2f(0.3f, 0.4f); glVertex3f(1, 0, 0);
+    glTexCoord2f(0.5f, 0.6f); glVertex3f(0, 1, 0);
+    CHECK2(fk.attrCalls == 0, fk.attrCalls, 0);
+    glEnd();
+    CHECK(fk.tc[0] == 0.5f && fk.tc[1] == 0.6f && fk.normal[1] == 1.0f && fk.color[1] == 0.4f);
+    CHECK2(fk.attrCalls == 3, fk.attrCalls, 0);   // texcoord, normal, colour
+    {
+        const FkEvent* b = lastDraw();   // the block is still drawn, as one 3-vertex array
+        CHECK(b && b->c == 3);
+    }
     // a line strip stays per vertex
     fk_reset();
     glBegin(GL_LINE_STRIP);

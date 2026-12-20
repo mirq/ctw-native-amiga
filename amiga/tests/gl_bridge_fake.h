@@ -35,6 +35,7 @@ typedef struct {
     unsigned blendSrc, blendDst, alphaFunc, depthFunc, depthMask, cullMode, matrixMode, activeUnit;
     float alphaRef;
     float color[4], normal[3], tc[2];
+    int attrCalls;   /* glColor / glTexCoord / glNormal calls that reached the fake */
     unsigned bound[FK_UNITS];
     unsigned texEnv[FK_UNITS];
     int viewport[4], scissor[4];
