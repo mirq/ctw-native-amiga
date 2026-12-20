@@ -33,8 +33,11 @@ only through their bone matrices.
   palette" (eg_emit.c:1499). `EgArraysDraw` refuses lighting and normal arrays (r200_egarrays.c:490). So the bridge
   lights on the CPU (`GlMiniGL_SetCpuLighting`).
 - The vertex shader is generated per `VsKey` (eg_emit.c:304). Constants come from kcache bank 0. When only the MVP
-  changes between two draws, only the constants are re-sent (eg_emit.c:1515). Many small draws with different
-  matrices therefore stay cheap on the GPU side.
+  changes between two draws, only the constants are re-sent (eg_emit.c:1515). This holds for unlit draws only:
+  that test compares header words 2..43, and the lighting words after 43 are never compared. A lit draw whose
+  lights or normal matrix changed would reuse stale state (step 1 fixes this).
+- The game lights with GL_LIGHT0 only (worldrenderer.cpp:402, plugins.cpp:219), with GL_NORMALIZE on wherever it
+  lights (worldrenderer.cpp:404, vehicle.cpp:2335, character.cpp:638).
 
 ## Plan
 
@@ -49,31 +52,49 @@ problem.md.
 - **The 10 s report.** It prints the top 8 sites, with each address given relative to `&main`. A host script
   resolves them with `m68k-amigaos-nm`.
 - **amiga_prof.** It also wraps `CharacterModel::draw` (the mangled name from nm), so the skinning time is direct.
-- **drawbench** measures the fixed cost per draw, with `DB_VERTS` 36, `DB_DRAWS` 500, lit and unlit. Steps 2 and 3
-  turn one block into many small draws, so this cost decides whether they pay.
+- **drawbench** measures the fixed cost per draw, with `DB_VERTS` 36, `DB_DRAWS` 600, unlit first, and lit again
+  after step 1. The lit cost includes the constant upload; the cost also includes the bridge's `cullDraw` (two
+  GetFloatv and a 4x4 multiply). Steps 2 and 3 turn one block into many small draws (step 3: meshes x bones, about
+  600 a frame for 30 peds), so this cost decides whether they pay.
 
 Exit: a table of the share of the 390 ms taken by characters, props, vehicles and the rest, plus the cost per draw.
 The order of steps 1-3 follows this table.
 
 ### Step 1: lighting in the vertex shader (Evergreen MiniGL, branch ctw-dynamic-colors)
 
+Steps 2 and 3 depend on this step for their lit batches. Without it, a resident batch is lit by the bridge's
+`litArrays`, whose cache key follows the modelview, so moving vehicles and peds would be relit on the CPU every
+frame.
+
 The emitter consumes `RADEON3D_DRAW_LIGHTING` for the subset the game uses, and refuses anything else with a new
 stage code, as today:
 
-- **Lights:** directional lights only (eye-space position w = 0), no spot, no attenuation, no local viewer, no
-  two-sided lighting. The bridge already refuses positional and spot lights (`litPrepare`).
-- **Material:** colour material with GL_AMBIENT_AND_DIFFUSE or one of the two. The specular term is computed only
-  when the material's specular is non-zero; the game never calls glMaterial, so its specular is the default black.
+- **Lights:** at most 2 directional lights (eye-space position w = 0); the game uses one. No spot, no
+  attenuation, no local viewer, no two-sided lighting; more lights, or any of these, are refused with a new stage
+  code. The bridge already refuses positional and spot lights (`litPrepare`). The light direction is normalised
+  as `litPrepare` does it, in the driver when it fills the constants, not per vertex.
+- **Material and colour:** colour material with GL_AMBIENT_AND_DIFFUSE or one of the two, from the **current
+  colour** (a constant). A lit draw with a colour array is refused, as the bridge ignores one today. The output is
+  rgb = clamp01(scene ambient x ca + sum(light ambient x ca + max(N.L, 0) x light diffuse x cd)) and
+  alpha = clamp01(cd alpha), the formula of `litVertex`. The constants change with each batch's glColor (props
+  set the alpha per batch). The specular term is refused when the material's specular is non-zero; the game never
+  calls glMaterial, so its specular is the default black.
 - **Normals:** the normal matrix and GL_NORMALIZE (DOT3 then RSQ) or GL_RESCALE_NORMAL.
 - **Shader key and constants.**
   - The VsKey gains `VS_LIGHT` and a light count of 1 to 8.
-  - The constants are the MVP (4), the normal matrix (3), the scene ambient times the material ambient (1), and for
-    each light the direction, ambient and diffuse (3 each). That is at most 32, which needs kcache LOCK_2 or a
-    second bank.
-  - The colour is clamped with `MOV_sat`.
-- **EG_EXEC_ARRAYS gains a normal stream.** `EG_ARRAYS_DWORDS` goes from 16 to 18 (`EGA_NORM_GPU`,
-  `EGA_NORM_STRIDE`), or interleaved at the byte offset in `EGA_OFFSETS` bits 24-31. The record's length word
-  already tells the emitter which form it got.
+  - The constants are the MVP (4), the normal matrix (3), the folded ambient term (1), the diffuse colour and
+    alpha (1), 0/1 helpers (1), and for each light the direction and its diffuse x cd (2 each). That is at most 14
+    for 2 lights.
+  - Today the constant buffer is 16 dwords (`BindVsConst`, eg_emit.c:1298), and `SQ_ALU_CONST_BUFFER_SIZE_VS_0`
+    is fixed at 1 (eg_emit.c:1308, 2069). `BuildVs` has a fixed ALU count of 16 and `KCACHE_LOCK_1`
+    (eg_emit.c:249-325). All of these become parametrised: the ALU count per key, and LOCK_2 when needed.
+  - The output is clamped with the `_sat` modifier (rgb and alpha).
+  - **The fast path's same-state test** (eg_emit.c:1507) also compares the lighting words after 43. When only the
+    MVP, the normal matrix or the colour changed, it re-binds the constants instead of the full state.
+- **EG_EXEC_ARRAYS gains a normal stream:** a new record type `EG_EXEC_ARRAYS_N` with 18 descriptor dwords
+  (`EGA_NORM_GPU`, `EGA_NORM_STRIDE`). When interleaved, the normal's byte offset goes in `EGA_OFFSETS` bits
+  24-31. The emitter finds the descriptors after the header's real length (the lighting header is longer than
+  `RADEON3D_EXEC_DRAW_HW_TCL_HEADER_DWORDS`), and the length check at eg_emit.c:1505 uses that length.
 - **EgArraysDraw.** It accepts lighting and a float3 normal array. The static hint keeps normals resident like
   positions.
 - **Fixed-function pipe** (`EgImmediateDraw`, `EgDirectBegin`). It accepts the HW-TCL normal vertex
@@ -90,8 +111,8 @@ Bridge (amiga/src/gl_minigl_emul.cpp), with the capability present:
 
 Tests:
 
-- **gl_bridge_test (fake).** The hint is answered and the normal array is passed through. No colour array is
-  written for lit draws.
+- **gl_bridge_test (fake).** The fake answers `EG_HINT_HW_LIGHTING`. Lit draws then reach it with lighting on,
+  the normal array set and no colour array. Without the answer the CPU path stays, as the existing tests check.
 - **Evergreen repo.** A host test of `BuildVs` with `VS_LIGHT`, if the repo's tests can run it. On the A4000, the
   dynamic-colours checker is extended with a lit quad compared against a CPU-lit reference, within 2 colour steps.
 - **A4000.** drawbench `DB_LIGHT=1`: the lit cost per vertex should fall from 1.11 us toward the unlit 0.14 us
@@ -106,24 +127,39 @@ Tests:
 - **Per batch per frame.** `glPushMatrix; glMultMatrixf(node matrix); glDrawArrays; glPopMatrix`, with the same
   state calls in the same order as today. The per-vertex CPU work becomes zero.
 - **Normals.** The node matrix moves the normal through the normal matrix instead of the CPU loop. The result is
-  identical when the node matrix is a rotation. The load step checks that it is orthonormal, and a non-orthonormal
-  node keeps the old loop.
+  identical when the node matrix is a rotation, or a rotation and a uniform scale under GL_NORMALIZE (on for
+  vehicles). Vehicle door and debris nodes are recomputed every frame (vehicle.cpp:2340-2377). So the check runs
+  per batch per frame (3 dot products), and a node that fails it is drawn with the old loop for that frame. Each
+  NodeMatrix becomes column-major as m[c*4+r] = r[r][c], m[12+r] = t[r].
+- **Shared.** The VBO is shared by every instance of a Model. The vehicle `inst` mask and `dead_` stay per-batch
+  state, as now: `dead_` only turns GL_LIGHTING off. Nothing writes a model's `verts` at run time (checked in
+  review). Props and vehicles share one builder, because both loops apply the same `i & 1` swap and the same three
+  same-position skips (props.cpp:244-248, vehicle.cpp:2395-2399).
+- **Culling.** A resident batch gets the bridge's `cullDraw` box test for free.
 - **The gate.** A renderer flag, `Gfx_ResidentModels()`, is true on the Amiga host only. The PC build keeps the
   immediate loops bit for bit; the flag is off there.
-- **Test:** a ctest with a synthetic model. The VBO path and the loop produce the same triangles in eye space
+- **Test:** a ctest (it runs in `ctest`) with a synthetic model. The VBO path and the loop produce the same triangles in eye space
   (capturing GL), within float rounding. The loop's degenerate-skip rule is kept.
 
 ### Step 3: characters, the rigid part resident (game code, Amiga only)
 
 `CharacterModel::draw` skins every vertex with its bone matrices.
 
-- **At load.** Triangles whose three vertices each have a single bone with weight 1, all the same bone, go into one
-  VBO per bone in bind pose.
+- **At load.** A triangle is rigid when each of its three vertices has `weights[0] == 1` after the `w /= sum` at
+  character.cpp:252 and the other weights 0, all on the same bone. Rigid triangles go into one VBO per (mesh,
+  bone) in bind pose.
+- **Normals.** The loop moves normals by the bone matrix itself (character.cpp:667-676); GL uses the inverse
+  transpose of modelview x bone. Under GL_NORMALIZE (on, character.cpp:638) these agree when the bone is a
+  rotation times a uniform scale. That is checked per bone per frame, and a bone that fails is drawn by the loop
+  that frame.
+- **Order.** The rigid groups are drawn before the leftover loop, so triangles within a mesh are drawn in a
+  different order. With depth test and alpha test (no blending, character.cpp:642-645) the picture is the same
+  except for exact depth ties. This is Amiga-only and accepted.
 - **Per frame.** `glPushMatrix; glMultMatrixf(bones[b]); glDrawArrays` for each bone group. Only the triangles that
   span bones or blend stay in today's loop.
 - **Payoff.** The payoff depends on the rigid share of the triangles. A PC tool over the converted data measures
   that share before any code is written; see the gate below.
-- **Draw count.** It grows by about the bone count (up to 128 per model, typically ~20). Step 0's cost per draw
+- **Draw count.** It becomes meshes x bones per ped, about 600 a frame for 30 peds. Step 0's lit cost per draw
   decides whether it pays.
 - **Gate and test.** The same renderer gate as step 2, and a ctest comparing both paths on a synthetic skinned
   model.
@@ -160,3 +196,31 @@ down to under ~60 ms a frame.
 - Quirks go in `docs/platform-specific.md`.
 
 ## Review log
+
+### Plan review 1 (2026-12-20, Claude Sonnet standing in for GLM/Sol)
+
+No blockers. Seven majors, all applied:
+
+1. Steps 2 and 3 need step 1, or resident lit batches are relit on the CPU every frame through `litArrays`. The
+   dependency is now stated.
+2. The emitter's MVP-only fast path compares header words 2..43 only, so lit draws would reuse stale lighting.
+   Step 1 now extends the compare and re-binds the constants.
+3. The per-draw cost of lit draws is higher: a constant upload and a 16-dword `BindVsConst` with a fixed buffer
+   size. These are parametrised, and step 0 measures the lit cost as well.
+4. Eight lights do not fit the constants. The game uses GL_LIGHT0 only (checked), so `VS_LIGHT` is capped at 2
+   lights and the rest refused.
+5. The colour source is now spelled out: the current colour, no colour array, the constants changing per batch,
+   and alpha = clamp01(cd alpha).
+6. The light direction is normalised in the driver, and rgb and alpha are both clamped.
+7. Bone normals use the bone matrix and not the inverse transpose. There is now a per-bone, per-frame check, and
+   the rigid test is stricter.
+
+Minors applied:
+
+- The draw count is meshes x bones (about 600 a frame).
+- The triangle order change is accepted on the Amiga only.
+- Vehicle node matrices are per frame, and the check now runs per frame.
+- There is one shared builder for the winding and degenerate rules.
+- `cullDraw` is counted in the per-draw cost.
+- The normal stream is fixed as a new record type with 18 dwords.
+- The fake driver covers the hint, and the ctests run in ctest.
