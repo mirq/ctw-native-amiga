@@ -118,6 +118,20 @@ block's lamps). The HUD is ~35 ms a frame, ~2 ms per glBegin block (MiniGL's sta
 Sampler note: on the 68060 the samples of a function gather on the instruction after an FPU instruction (FPCR is
 0 in the game, checked; no traps): read the profile per function, not per instruction.
 
+## Step 5: the lamps' test as a sphere against the clip planes
+
+`WorldRenderer_BoxOutside` (8 corners) for every lamp was ~5 % of a frame. `WorldRenderer_ClipPlanes` takes the 6
+planes from the frame's matrix once (unit normals); a lamp's sprites (each corner within r of the centre on every
+axis, so within r * sqrt(3)) are skipped when the sphere lies wholly beyond one plane: one dot product per plane.
+Tests: plane cases in water_cull_test (inside, crossing an edge, wholly outside each side, behind the camera).
+PC, forced on: the same night screenshots. A4000: world.render 82 -> 71 ms a frame, the lamp site 0.83 -> 0.40 s
+per 10 s; render ~150-157 ms a frame (the scene varies), gameplay 2.9-4.1 fps.
+
+Not done (measured, for the next steps): a lit 3-vertex draw costs 0.42 ms in drawbench against 0.25 ms unlit
+(MiniGL's lit records take no emitter fast path); a batched glBegin block costs 2-3 ms in the HUD (each one a MiniGL
+draw with a full state capture after the texture and blend changes between them): merging consecutive blocks
+that no state change separates would remove most of them.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

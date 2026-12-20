@@ -41,6 +41,21 @@ int main() {
     CHECK(box(p, -5, -5, 10, 5, 5, 20));                   // behind the camera
     CHECK(!box(p, -5, -5, -20, 5, 5, 20));                 // around the camera
     CHECK(box(p, 100, -5, -50, 120, 5, -40));              // to the side
+    // WorldRenderer_SphereOutside: the planes of the same views
+    float po[6][4], pp[6][4];
+    WorldRenderer_ClipPlanes(o, po);
+    WorldRenderer_ClipPlanes(p, pp);
+    auto sph = [](const float (*q)[4], float x, float y, float z, float r) { const float c[3] = {x, y, z}; return WorldRenderer_SphereOutside(q, c, r); };
+    CHECK(!sph(po, 0, 0, 0, 1));          // inside
+    CHECK(!sph(po, 105, 0, 0, 10));       // crosses the right edge (x = 100)
+    CHECK(sph(po, 111, 0, 0, 10));        // wholly right
+    CHECK(sph(po, 0, -120, 0, 10));       // wholly below
+    CHECK(sph(po, 0, 0, 120, 10));        // beyond the far plane
+    CHECK(!sph(po, 0, 0, 0, 500));        // larger than the view
+    CHECK(sph(pp, 0, 0, 10, 5));          // behind the camera (in front of the near plane, z > -1)
+    CHECK(!sph(pp, 0, 0, -50, 5));        // ahead
+    CHECK(sph(pp, 200, 0, -50, 5));       // far to the side
+    CHECK(!sph(pp, 52, 0, -50, 5));       // its edge reaches the side plane (x = -z) at 50
     std::printf("water_cull_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

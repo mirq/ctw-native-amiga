@@ -34,6 +34,10 @@ bool WorldRenderer_TileOutside(const float* mvp, float cx, float cy, float z);
 void WorldRenderer_SetDrawCulling(bool on);
 // True when the box [lo, hi] lies wholly outside one clip plane of mvp (column-major).
 bool WorldRenderer_BoxOutside(const float* mvp, const float lo[3], const float hi[3]);
+// The 6 clip planes of mvp, each scaled to a unit normal: {a, b, c, d}, inside where a x + b y + c z + d >= 0.
+void WorldRenderer_ClipPlanes(const float* mvp, float planes[6][4]);
+// True when the sphere (c, r) lies wholly outside one of the planes.
+bool WorldRenderer_SphereOutside(const float planes[6][4], const float c[3], float r);
 
 class WorldRenderer {
 public:

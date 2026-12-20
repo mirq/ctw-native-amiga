@@ -149,6 +149,26 @@ void WorldRenderer_SetWaterCulling(bool on) { g_waterCull = on; }
 static bool g_drawCull = false;
 void WorldRenderer_SetDrawCulling(bool on) { g_drawCull = on; }
 
+void WorldRenderer_ClipPlanes(const float* m, float planes[6][4]) {
+    // rows of the column-major matrix: clip = (row0 . p, row1 . p, row2 . p, row3 . p); inside: -w <= x, y, z <= w
+    for (int i = 0; i < 6; ++i) {
+        const int axis = i >> 1;
+        const float sign = (i & 1) ? -1.f : 1.f;
+        float* q = planes[i];
+        for (int k = 0; k < 4; ++k) q[k] = m[k * 4 + 3] + sign * m[k * 4 + axis];
+        const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+        if (len > 0.f) for (int k = 0; k < 4; ++k) q[k] /= len;
+    }
+}
+
+bool WorldRenderer_SphereOutside(const float planes[6][4], const float c[3], float r) {
+    for (int i = 0; i < 6; ++i) {
+        const float* q = planes[i];
+        if (q[0] * c[0] + q[1] * c[1] + q[2] * c[2] + q[3] < -r) return true;
+    }
+    return false;
+}
+
 bool WorldRenderer_BoxOutside(const float* m, const float lo[3], const float hi[3]) {
     unsigned all = 0x3F;   // bit per plane: -x, +x, -y, +y, near, far; cleared by a corner inside it
     for (int k = 0; k < 8 && all; ++k) {
@@ -295,10 +315,10 @@ bool WorldRenderer::fxSpriteLastUV(int sprite, float uv[2]) const {
     return true;
 }
 
-// A camera-facing sprite set around c, each corner within r on every axis: wholly outside one clip plane.
-static bool lampOutside(const float* mvp, const float c[3], float r) {
-    const float lo[3] = {c[0] - r, c[1] - r, c[2] - r}, hi[3] = {c[0] + r, c[1] + r, c[2] + r};
-    return WorldRenderer_BoxOutside(mvp, lo, hi);
+// A camera-facing sprite set around c, each corner within r on every axis (so within r * sqrt(3) of c): wholly
+// outside one clip plane.
+static bool lampOutside(const float planes[6][4], const float c[3], float r) {
+    return WorldRenderer_SphereOutside(planes, c, r * 1.7321f);
 }
 
 // RGB555 (red in the low bits) expanded to 8 bits per channel, as cLight::Render builds its colour words.
@@ -417,14 +437,15 @@ void WorldRenderer::renderLights(const WorldCamera& cam) {
     const uint32_t streakAlpha = (uint32_t)((8u * 0x1000u / 0x1Fu) * 0xFF000u) >> 24;   // sStreakAlpha = 8
     // the draw culling (Amiga): a lamp whose sprites all lie wholly outside one clip plane is skipped (2,300 vertices
     // a frame through glBegin, most of them off screen, features/render-perf)
-    float mvp[16];
+    float planes[6][4];
     if (g_drawCull) {
-        float P[16], V[16];
+        float P[16], V[16], mvp[16];
         glGetFloatv(GL_PROJECTION_MATRIX, P);
         glGetFloatv(GL_MODELVIEW_MATRIX, V);
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 4; ++r)
                 mvp[c * 4 + r] = P[r] * V[c * 4] + P[4 + r] * V[c * 4 + 1] + P[8 + r] * V[c * 4 + 2] + P[12 + r] * V[c * 4 + 3];
+        WorldRenderer_ClipPlanes(mvp, planes);
     }
     bool lastSkipped = false;   // the colour and texture coordinate the last lamp leaves current (it sets them last)
     uint32_t lastArgb = 0;
@@ -450,7 +471,7 @@ void WorldRenderer::renderLights(const WorldCamera& cam) {
                 float ps[3] = {p[0], p[1], p[2] + 0x199 / 4096.f};
                 spriteReach(s, s, 0.f);
                 spriteReach(u6 * 12 / 4096.f, (u6 >> 1) / 4096.f, 0x199 / 4096.f);
-                if (!g_drawCull || !lampOutside(mvp, p, reach + 0x333 / 4096.f + 1.f)) {   // (the core: below)
+                if (!g_drawCull || !lampOutside(planes, p, reach + 0x333 / 4096.f + 1.f)) {   // (the core: below)
                     fxSprite(13, lightColour(l.colour, 0x20), p, s, s, cam.right, cam.up);
                     fxSprite(14, lightColour(l.colour, streakAlpha), ps, u6 * 12 / 4096.f, (u6 >> 1) / 4096.f, cam.right, cam.up);
                 }
@@ -467,7 +488,7 @@ void WorldRenderer::renderLights(const WorldCamera& cam) {
             const uint32_t coreArgb = lightColour(l.colour, coreAlpha);
             if (g_drawCull && fxSpriteLastUV(14, lastUV)) {
                 lastArgb = coreArgb;
-                lastSkipped = lampOutside(mvp, pm, std::fabs(core) * 2.f);
+                lastSkipped = lampOutside(planes, pm, std::fabs(core) * 2.f);
                 if (lastSkipped) continue;
             }
             fxSprite(14, coreArgb, pm, core, core, cam.right, cam.up);
