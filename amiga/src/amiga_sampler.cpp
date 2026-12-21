@@ -36,6 +36,7 @@ struct Shared {
     volatile long pcOffset = -1;             // bytes from tc_SPReg to the saved PC (-1: not known yet)
     Sample* samples = nullptr;
     volatile ULONG count = 0, waits = 0, calibrated = 0;
+    ULONG fromSec = 0, toSec = 0xFFFFFFFFUL;   // CTW_SAMPLE_FROM / _TO: the window kept, by the system clock
     UWORD inside[kFrameBytes / 2];           // calibration, per 2-byte offset: samples inside the spin
     ULONG first[kFrameBytes / 2];
     UBYTE varied[kFrameBytes / 2];           // ... and whether the value there changed between samples
@@ -63,7 +64,12 @@ void samplerTask() {
         g.exited = true;
         return;
     }
+    ULONG startSec = 0;   // (the loop runs below 500 a second: the window is timed by the clock, not counted)
     while (!g.stop) {
+        tr->tr_node.io_Command = TR_GETSYSTIME;
+        DoIO((struct IORequest*)tr);
+        if (!startSec) startSec = tr->tr_time.tv_secs ? tr->tr_time.tv_secs : 1;
+        const ULONG elapsed = tr->tr_time.tv_secs - startSec;
         tr->tr_node.io_Command = TR_ADDREQUEST;
         tr->tr_time.tv_secs = 0;
         tr->tr_time.tv_micro = 2000;
@@ -91,7 +97,7 @@ void samplerTask() {
             if (++g.calibrated == kCalibrationSamples) { g.calibrating = false; g.spinStop = 1; }
             continue;
         }
-        if (offset < 0 || g.count >= kMaxSamples) continue;
+        if (offset < 0 || g.count >= kMaxSamples || elapsed < g.fromSec || elapsed >= g.toSec) continue;
         Sample& s = g.samples[g.count];
         if (state == TS_READY) std::memcpy(&s.pc, frame + offset, 4);
         else { s.pc = 0; ++g.waits; }   // waiting
@@ -133,6 +139,8 @@ bool AmigaSampler_Start(const void* mglProbe) {
         return false;
     }
     g_mglProbe = (ULONG)mglProbe;
+    if (const char* e = getenv("CTW_SAMPLE_FROM")) g.fromSec = (ULONG)atol(e);
+    if (const char* e = getenv("CTW_SAMPLE_TO")) g.toSec = std::max(g.fromSec, (ULONG)atol(e));
     g.codeLo = (ULONG)&calibrationSpin;
     g.codeHi = g.codeLo + kSpinBytes;
     g_task->tc_Node.ln_Type = NT_TASK;
@@ -169,19 +177,16 @@ void AmigaSampler_Stop() {
     FreeVec(g_task);
     g_task = nullptr;
     if (g.pcOffset < 0) { FreeVec(g.samples); g.samples = nullptr; return; }
-    // CTW_SAMPLE_FROM / CTW_SAMPLE_TO (seconds since Host_Init): the window written (the file stays small)
-    const ULONG count = g.count;
-    ULONG from = 0, to = count;
-    if (const char* e = getenv("CTW_SAMPLE_FROM")) from = std::min<ULONG>(count, (ULONG)(atof(e) * 500));
-    if (const char* e = getenv("CTW_SAMPLE_TO")) to = std::max(from, std::min<ULONG>(count, (ULONG)(atof(e) * 500)));
+    // only the CTW_SAMPLE_FROM .. _TO window (seconds since Host_Init) was kept
+    const ULONG count = g.count, from = 0, to = count;
     if (FILE* f = fopen("T:ctw.samples", "wb")) {
         const ULONG header[9] = {0x43545753UL /* CTWS */, 2, (ULONG)g.pcOffset, g.codeLo, g.codeHi, g_mglProbe,
-                                 from, to - from, g.waits};
+                                 g.fromSec * 500, to - from, g.waits};
         fwrite(header, sizeof header, 1, f);
         fwrite(g.samples + from, sizeof(Sample), to - from, f);
         fclose(f);
         printf("sampler: %lu samples (%lu waiting in all), %lu from %lu s in T:ctw.samples\n", (unsigned long)count,
-               (unsigned long)g.waits, (unsigned long)(to - from), (unsigned long)(from / 500));
+               (unsigned long)g.waits, (unsigned long)(to - from), (unsigned long)g.fromSec);
     } else printf("sampler: cannot write T:ctw.samples\n");
     FreeVec(g.samples);
     g.samples = nullptr;
