@@ -1282,6 +1282,34 @@ void testEvergreenForgetRange() {
     GlMiniGL_SetEvergreenHints(false);
 }
 
+// The caps asked about at every lit draw (lights, GL_NORMALIZE, ...) are answered from the bridge's own copy once
+// set or read (features/minigl-rework step 2): no MiniGL query, and the answers follow glEnable, glDisable and
+// glPopAttrib.
+void testCapShadow() {
+    fresh();
+    glEnable(GL_NORMALIZE);
+    glDisable(GL_LIGHT1);
+    const int calls = fk.isEnabledCalls;
+    for (int i = 0; i < 5; ++i) {
+        CHECK(glIsEnabled(GL_NORMALIZE));
+        CHECK(!glIsEnabled(GL_LIGHT1));
+    }
+    CHECK2(fk.isEnabledCalls == calls, fk.isEnabledCalls, calls);
+    CHECK(glIsEnabled(GL_LIGHT2) == (fk_capOn(GL_LIGHT2) != 0));   // unknown: read once
+    const int once = fk.isEnabledCalls;
+    CHECK(once == calls + 1);
+    (void)glIsEnabled(GL_LIGHT2);
+    CHECK(fk.isEnabledCalls == once);
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_NORMALIZE);
+    CHECK(!glIsEnabled(GL_NORMALIZE));
+    CHECK(fk_capOn(GL_NORMALIZE) == 0);
+    glPopAttrib();
+    CHECK(glIsEnabled(GL_NORMALIZE));
+    CHECK(fk_capOn(GL_NORMALIZE) != 0);   // MiniGL's follows
+    glDisable(GL_NORMALIZE);
+}
+
 // Lit colours kept per buffer range: the same lighting is not computed again, a turned camera (rotation of the
 // modelview, the light set in the same frame) keeps them, new light colours or new buffer data light again, and the
 // kept colours equal what lighting every draw gives.
@@ -1738,6 +1766,7 @@ int main() {
     testTextureCap();
     testEvergreenHints();
     testEvergreenForgetRange();
+    testCapShadow();
     testLitCache();
     testImmediateBatch();
     testBlockMerging();

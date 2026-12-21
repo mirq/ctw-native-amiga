@@ -274,7 +274,9 @@ void Game::renderProps(const WorldCamera& cam, bool draw) {   // cDynamicPropMan
             for (const Collision::Prop& p : *list) {
                 const int64_t ddx = p.x - ex, ddy = p.y - ey;
                 if (ddx > range || ddx < -range || ddy > range || ddy < -range) continue;   // (one axis alone: beyond)
-                if (ddx * ddx + ddy * ddy > range * range || p.state != 0) continue;   // (knocked: PropDynamics)
+                // (|dx| + |dy| <= range: inside without the 64-bit squares, which the 68060 multiplies in software)
+                const int64_t adx = ddx < 0 ? -ddx : ddx, ady = ddy < 0 ? -ddy : ddy;
+                if ((adx + ady > range && ddx * ddx + ddy * ddy > range * range) || p.state != 0) continue;   // (knocked: PropDynamics)
                 if (!draw) { props.lights(p, world.propLights); continue; }
                 const int32_t at[3] = {p.x, p.y, p.z};
                 const int garage = garages.doorOf(p);

@@ -60,7 +60,34 @@ sections; screenshots of the city and props. FS-UAE
 68000/68020: the bridge is Amiga-only and the hint is gated on the Evergreen library, which neither config loads;
 build and boot both.
 
-## Later steps (planned after step 1 is measured)
+## Step 1 measured (A4000, KEN_A01, 2026-12-21)
+
+Session cache misses 13080 -> 504 (512 MB -> 16 MB), flushes 4 -> 0; gameplay copies 117-276 -> 63-71 KB a frame.
+Corrected profile: minigl68k 30.6 -> 22.4 % of the CPU, EgCacheGet gone from the top. Gameplay drawing (frame
+sections on) 117-159 ms a frame (was 125-168). Left in MiniGL: EgArraysDraw 9.5 % (its ring copy loops ~6 %: the
+streamed arrays, ~65 KB a frame), then per-draw work spread thin (CapturePendingDrawState, Draw 1.1 % each,
+glIsEnabled 0.75 %, PrepareScreenAppend, EgCtxReg, ...).
+
+## Step 2: the queries of every lit draw answered by the bridge; the props' distance test
+
+- glIsEnabled took 0.75 % of the CPU in MiniGL: the bridge's litPrepare asks for the 8 lights, GL_NORMALIZE,
+  GL_RESCALE_NORMAL and GL_COLOR_MATERIAL at every lit draw and glBegin block, and props.cpp asks for GL_NORMALIZE
+  per batch (~1000+ queries a frame). The bridge keeps MiniGL's enables of those caps and GL_LIGHTING (`rEnable` /
+  `rIsEnabled` in gl_minigl_emul.cpp): set wherever the bridge enables or disables them (w_Enable / w_Disable, which
+  glPopAttrib goes through, and mglLighting); a cap not set since the install (seedState) is read once. The other
+  caps are asked as before. Test: gl_bridge_test testCapShadow (no query reaches the fake once known; PopAttrib
+  restores the copy and MiniGL's state).
+- Game::renderProps' distance test squared 64-bit values for every prop in ~19 x 19 cells (the 68060 multiplies
+  64-bit numbers in software): |dx| + |dy| <= range is inside without the squares; otherwise the same test as before
+  (same props; PC screenshots identical at 3000 and 6000 frames and driving).
+
+Measured (A4000, frame sections on): gameplay drawing 114-136 ms a frame (one window 177), mean of 557-668 s
+~123.5 ms (step 1: ~125); props 22.9 -> 22.5 ms. A small step: the queries were ~2 ms of the frame.
+Code review 2 (Sonnet): no blockers or majors; a cap changed inside glBegin (MiniGL refuses it) is now read again
+instead of kept (applied, after the A4000 run; no game path does it). Not applied: more test cases (GL_LIGHTING
+under CPU lighting, a second install, GL_LIGHTING_BIT pops).
+
+## Later steps
 
 - The ring copies of streamed arrays (EgArraysDraw's copy loop, ~6 % of the CPU): text, sprites, immediate blocks.
 - MiniGL's per-draw CPU work (docs/plan-per-draw-restructuring.md), once it shows in the corrected profile.

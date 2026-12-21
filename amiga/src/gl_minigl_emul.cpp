@@ -194,6 +194,46 @@ void GlMiniGL_Sync() {
 extern "C" void MglBridge_Touch(void) { GlMiniGL_Sync(); }
 namespace {
 
+// MiniGL's enables of the caps the bridge asks about at every lit draw or block (the lights, GL_NORMALIZE,
+// GL_RESCALE_NORMAL, GL_COLOR_MATERIAL, GL_LIGHTING), kept here as the bridge sets them: ~13 library queries a lit
+// draw before (features/minigl-rework step 2). A cap not set since the install is read from MiniGL once.
+uint32_t g_capKnown = 0, g_capOn = 0;
+int capBit(GLenum cap) {
+    if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + 8) return (int)(cap - GL_LIGHT0);
+    switch (cap) {
+    case GL_NORMALIZE: return 8;
+    case GL_RESCALE_NORMAL: return 9;
+    case GL_COLOR_MATERIAL: return 10;
+    case GL_LIGHTING: return 11;
+    default: return -1;
+    }
+}
+bool rIsEnabled(GLenum cap) {
+    const int b = capBit(cap);
+    if (b < 0) return r.IsEnabled(cap) != 0;
+    const uint32_t m = 1u << b;
+    if (!(g_capKnown & m)) {
+        g_capKnown |= m;
+        if (r.IsEnabled(cap)) g_capOn |= m;
+        else g_capOn &= ~m;
+    }
+    return (g_capOn & m) != 0;
+}
+bool imInside();   // inside glBegin .. glEnd (below): MiniGL refuses a cap change there, so it is read again
+void rEnable(GLenum cap, bool on) {
+    if (on) r.Enable(cap);
+    else r.Disable(cap);
+    const int b = capBit(cap);
+    if (b < 0) return;
+    if (imInside()) {
+        g_capKnown &= ~(1u << b);
+        return;
+    }
+    g_capKnown |= 1u << b;
+    if (on) g_capOn |= 1u << b;
+    else g_capOn &= ~(1u << b);
+}
+
 // While the bridge lights (g_lit.cpu: its CPU path or the vertex shader), the game's GL_LIGHTING is a shadow and
 // MiniGL's own stays off except for a lit draw the bridge leaves to MiniGL. It was turned off and on around every
 // lit draw: each toggle made MiniGL rebuild its whole draw state for the next draw (features/render-perf).
@@ -202,11 +242,10 @@ bool g_mglLightOn = false;   // MiniGL's
 void mglLighting(bool on) {
     if (on == g_mglLightOn) return;
     g_mglLightOn = on;
-    if (on) r.Enable(GL_LIGHTING);
-    else r.Disable(GL_LIGHTING);
+    rEnable(GL_LIGHTING, on);
 }
 bool cpuLightingMode();   // g_lit.cpu (the lighting state is below)
-bool lightingOn() { return cpuLightingMode() ? g_lightOn : r.IsEnabled(GL_LIGHTING) != 0; }
+bool lightingOn() { return cpuLightingMode() ? g_lightOn : rIsEnabled(GL_LIGHTING); }
 // Before a draw the bridge does not light: MiniGL's lighting as the game set it.
 void unlitDrawLighting() { if (cpuLightingMode()) mglLighting(g_lightOn); }
 
@@ -221,7 +260,7 @@ bool capEnabled(GLenum cap) {
         if (cap == GL_ALPHA_TEST) return g_want.alpha;
         if (cap == GL_DEPTH_TEST) return g_want.depth;
     }
-    return r.IsEnabled(cap) != 0;
+    return rIsEnabled(cap);
 }
 
 bool* deferredCap(GLenum cap) {   // the wanted flag of a deferred capability, or null
@@ -246,7 +285,7 @@ void GLAD_API_PTR w_Enable(GLenum cap) {
         g.blendOn = true;
         if (!g.maskOff) r.Enable(cap);
     } else {
-        r.Enable(cap);
+        rEnable(cap, true);
     }
 }
 void GLAD_API_PTR w_Disable(GLenum cap) {
@@ -264,7 +303,7 @@ void GLAD_API_PTR w_Disable(GLenum cap) {
         g.blendOn = false;
         if (!g.maskOff) r.Disable(cap);
     } else {
-        r.Disable(cap);
+        rEnable(cap, false);
     }
 }
 GLboolean GLAD_API_PTR w_IsEnabled(GLenum cap) { return capEnabled(cap) ? GL_TRUE : GL_FALSE; }
@@ -337,6 +376,7 @@ struct Immediate {
     bool lit = false;               // GL lighting computed here for this block (MiniGL's lighting is off during it)
 };
 Immediate g_im;
+bool imInside() { return g_im.in; }
 
 // Evergreen (GlMiniGL_SetEvergreenHints): a Begin/End block of a triangle or quad mode whose MiniGL lighting is off
 // (lit here, or no lighting) is collected into one interleaved array and drawn with glDrawArrays at glEnd, through
@@ -824,7 +864,7 @@ bool litPrepare() {
     if (!g_lit.cpu || g_im.in || !lightingOn() || g_lit.twoSide) return false;
     g_lit.count = 0;
     for (int i = 0; i < kLights; ++i) {
-        if (!r.IsEnabled(GL_LIGHT0 + i)) continue;
+        if (!rIsEnabled(GL_LIGHT0 + i)) continue;
         const LightShadow& l = g_lit.light[i];
         if (l.eye[3] != 0.0f || l.spot) return false;   // positional or spot: not done here
         float x = l.eye[0], y = l.eye[1], z = l.eye[2];
@@ -848,14 +888,14 @@ bool litPrepare() {
     const float nm[9] = {c00 * inv, c01 * inv, c02 * inv, c10 * inv, c11 * inv, c12 * inv, c20 * inv, c21 * inv,
                          c22 * inv};
     std::memcpy(g_lit.nm, nm, sizeof nm);
-    g_lit.normalize = r.IsEnabled(GL_NORMALIZE) != 0;
+    g_lit.normalize = rIsEnabled(GL_NORMALIZE);
     g_lit.scale = 1.0f;
-    if (!g_lit.normalize && r.IsEnabled(GL_RESCALE_NORMAL)) {   // 1 / |third row of the inverse|
+    if (!g_lit.normalize && rIsEnabled(GL_RESCALE_NORMAL)) {   // 1 / |third row of the inverse|
         const float x = nm[2], y = nm[5], z = nm[8];
         const float l = std::sqrt(x * x + y * y + z * z);
         g_lit.scale = l > 0 ? 1.0f / l : 1.0f;
     }
-    g_lit.cm = r.IsEnabled(GL_COLOR_MATERIAL) != 0;
+    g_lit.cm = rIsEnabled(GL_COLOR_MATERIAL);
     g_lit.cmMode = g.cmMode;
     return true;
 }
@@ -2046,6 +2086,7 @@ namespace {
 // box, current colour and normal, clear colour, alpha reference, depth write mask), the GL defaults for the rest
 // (MiniGL's context starts in the GL default state), so a push right after the install saves known values.
 void seedState() {
+    g_capKnown = 0;   // (MiniGL's caps read again when asked)
     GLfloat f[4];
     r.GetFloatv(GL_VIEWPORT, f);
     for (int i = 0; i < 4; ++i) g.viewport[i] = (GLint)f[i];

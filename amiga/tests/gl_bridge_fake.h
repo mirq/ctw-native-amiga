@@ -63,11 +63,13 @@ typedef struct {
     float obj[12], objAtDraw[12];
     /* EG_HINT_FORGET_RANGE: offered (answers the query), the calls and the last range */
     int rangeOffered, rangeForgets;
+    int isEnabledCalls;    /* glIsEnabled calls that reached the fake */
     unsigned long rangeStart, rangeBytes;
     int vstride;           /* glVertexPointer's stride */
     float drawX[16];       /* the first vertices' x at the last glDrawArrays (float positions) */
 } FkState;
 extern FkState fk;
+int fk_capOn(GLenum cap);
 
 /* The last glTexImage2D the fake saw */
 typedef struct {

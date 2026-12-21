@@ -59,6 +59,8 @@ static int cap_slot(GLenum cap)
     return 0;
 }
 
+int fk_capOn(GLenum cap) { return fk.capOn[cap_slot(cap)]; }   /* MiniGL's state of a non-unit cap */
+
 static void f_SetState(GLcontext c, GLenum cap, GLboolean on)
 {
     int u = unit_cap_index(cap);
@@ -72,6 +74,7 @@ static GLboolean f_IsEnabled(GLcontext c, GLenum cap)
 {
     int u = unit_cap_index(cap);
     (void)c;
+    fk.isEnabledCalls++;
     if (!known_cap(cap)) { fk_badcap++; return 0; }
     if (cap == GL_DEPTH_WRITEMASK) return fk.depthMask;
     if (u >= 0) return fk.unitCap[fk.activeUnit & 1][u];
