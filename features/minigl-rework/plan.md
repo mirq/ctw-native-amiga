@@ -150,6 +150,25 @@ litPrepare's normal matrix are kept per generation; the install bumps it. Test: 
 while no matrix call comes, again after one (the fake keeps no matrices: tests that set its matrices announce it, as
 a thunk does). A4000: gameplay mean ~123.5 -> ~122.0 ms.
 
+## Step 6 (measured, not built): vertices written straight into VRAM by the bridge
+
+The streamed ~65 KB a frame are the bridge's batched glBegin blocks (every other draw of the game is a buffer
+draw kept resident). The idea: MiniGL lends a VRAM window, the bridge's imAdd stores each vertex there while the game
+computes the next, and EgArraysDraw draws from it without copying. A microbenchmark on the A4000 (scratchpad
+vstore.c: a P96 screen's bitmap on the board; per vertex the FPU work of a transform and 6 long stores) killed it:
+the work with its stores to fast RAM 3.07 us a vertex, to VRAM 6.58 us, a tight copy fast RAM -> VRAM 4.70 us. Stores
+spread between work are not hidden: the Prometheus bus takes ~0.6 us a long whatever the CPU does meanwhile.
+Writing in place would save ~1.2 us a vertex, ~3 ms a frame. Per frame the bus floor is ~12 ms of vertices and
+~6 ms of command words and constants: only fewer bytes or fewer draws lower it.
+
+## Where step 1 of the user's choice ends
+
+Measured, the per-draw work is spread thin (no line above 0.2 % but the copies), the emitter's groups gave nothing
+measurable, and the copies are bound by the bus. Done: steps 0, 1, 2, 5a (gameplay drawing ~125-168 -> mean ~122 ms,
+windows 112-129 ms). Left in MiniGL, ~1-3 ms each: the capture by state groups (step 4), the rest of step 5 (repeated
+colours, pointers, client states, hints from the bridge). The large levers are now draws and bytes: the user's
+option 2.
+
 ## Later steps
 
 - The ring copies of streamed arrays (EgArraysDraw's copy loop, ~6 % of the CPU): text, sprites, immediate blocks.
