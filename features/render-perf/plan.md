@@ -231,6 +231,15 @@ vehicle lights, particles, effects" 13.2 -> 7.1 ms a frame; the bridge's glBegin
 Code review (Sonnet standing in for GLM/Sol): no blockers or majors; the fake's vertex capture now skips buffer
 offsets, and a strip-then-quads test was added.
 
+## Step 12: a model's resident batches share one array setup
+
+11 props a frame cost ~23 ms and the props and vehicles made ~85 resident batch draws a frame. Each batch bound the
+model's buffer, enabled three arrays, set three pointers and pushed its node matrix, then undid it all: ~20 GL calls
+around one draw. Model_DrawBatchResident now leaves the arrays set up for the model's next batch (Model_ResidentEnd
+after the callers' loops, before a glBegin fallback and before a buffer is built) and draws an identity node without a
+matrix of its own. A4000: props 27.5 -> 23.5 ms a frame; props and cars drawn as before (screenshot). Code review: no
+blockers or majors; gpuFor puts the arrays away before it builds a buffer.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

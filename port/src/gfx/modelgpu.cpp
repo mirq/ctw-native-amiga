@@ -7,6 +7,7 @@
 
 namespace {
 bool g_resident = false;
+GLuint g_activeBuf = 0;   // the buffer whose arrays are set up (Model_ResidentEnd puts them away), 0: none
 
 struct ModelGpu {
     GLuint buf = 0;
@@ -18,6 +19,7 @@ struct ModelGpu {
 // Built once per model at its first resident draw: the model's vertices never change.
 ModelGpu* gpuFor(const Model& m) {
     if (m.gpu) return static_cast<ModelGpu*>(m.gpu.get());
+    Model_ResidentEnd();   // (the build binds and unbinds GL_ARRAY_BUFFER: no arrays of ours may stay set up over it)
     auto g = std::make_shared<ModelGpu>();
     std::vector<float> all;
     for (const ModelBatch& b : m.batches) {
@@ -76,25 +78,49 @@ bool Model_NodeNormalsMatch(const NodeMatrix& n, bool normalize) {
 }
 
 bool Model_DrawBatchResident(const Model& m, size_t bi, const NodeMatrix& node, bool normalize) {
-    if (!g_resident || bi >= m.batches.size() || !Model_NodeNormalsMatch(node, normalize)) return false;
+    if (!g_resident || bi >= m.batches.size() || !Model_NodeNormalsMatch(node, normalize)) {
+        Model_ResidentEnd();   // (the caller's loop draws it: no arrays of ours left on)
+        return false;
+    }
     ModelGpu* g = gpuFor(m);
     if (!g->count[bi]) return true;   // only degenerate triangles: the loop draws nothing either
-    float M[16];
-    Model_NodeToGl(node, M);
-    glPushMatrix();
-    glMultMatrixf(M);
-    glBindBuffer(GL_ARRAY_BUFFER, g->buf);
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glEnableClientState(GL_NORMAL_ARRAY);
-    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-    glVertexPointer(3, GL_FLOAT, 8 * sizeof(float), (void*)0);
-    glNormalPointer(GL_FLOAT, 8 * sizeof(float), (void*)(3 * sizeof(float)));
-    glTexCoordPointer(2, GL_FLOAT, 8 * sizeof(float), (void*)(6 * sizeof(float)));
+    // the arrays stay set up for the model's next batch (they cost ~20 GL calls a batch, features/render-perf)
+    if (g_activeBuf != g->buf) {
+        if (!g_activeBuf) {
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glEnableClientState(GL_NORMAL_ARRAY);
+            glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, g->buf);
+        glVertexPointer(3, GL_FLOAT, 8 * sizeof(float), (void*)0);
+        glNormalPointer(GL_FLOAT, 8 * sizeof(float), (void*)(3 * sizeof(float)));
+        glTexCoordPointer(2, GL_FLOAT, 8 * sizeof(float), (void*)(6 * sizeof(float)));
+        g_activeBuf = g->buf;
+    }
+    const bool identity = Model_NodeIsIdentity(node);   // (most props: one node; no matrix to push)
+    if (!identity) {
+        float M[16];
+        Model_NodeToGl(node, M);
+        glPushMatrix();
+        glMultMatrixf(M);
+    }
     glDrawArrays(GL_TRIANGLES, g->first[bi], g->count[bi]);
+    if (!identity) glPopMatrix();
+    return true;
+}
+
+void Model_ResidentEnd() {
+    if (!g_activeBuf) return;
     glDisableClientState(GL_VERTEX_ARRAY);
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glPopMatrix();
-    return true;
+    g_activeBuf = 0;
+}
+
+bool Model_NodeIsIdentity(const NodeMatrix& n) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            if (n.r[r][c] != (r == c ? 1.f : 0.f)) return false;
+    return n.t[0] == 0.f && n.t[1] == 0.f && n.t[2] == 0.f;
 }

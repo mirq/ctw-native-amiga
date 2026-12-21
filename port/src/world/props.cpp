@@ -276,5 +276,6 @@ void PropLibrary::drawModel(const Model& model, const float M[16]) {
             }
             glEnd();
         }
+    Model_ResidentEnd();
     glPopMatrix();
 }

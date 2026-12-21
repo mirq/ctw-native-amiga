@@ -58,6 +58,18 @@ int main() {
 
     // off (the default, and the PC build): the caller's loop draws
     CHECK(!Model_Resident() && !Model_DrawBatchResident(m, 0, n, true));
+    Model_ResidentEnd();   // nothing set up: no GL call (there is no context here)
+
+    // a node drawn without a matrix of its own: exactly the identity
+    NodeMatrix id{};
+    for (int k = 0; k < 3; ++k) id.r[k][k] = 1.f;
+    CHECK(Model_NodeIsIdentity(id));
+    NodeMatrix moved = id;
+    moved.t[2] = 0.5f;
+    CHECK(!Model_NodeIsIdentity(moved));
+    NodeMatrix turned = id;
+    turned.r[0][1] = 1e-6f;
+    CHECK(!Model_NodeIsIdentity(turned));
 
     std::printf("model_gpu_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

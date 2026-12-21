@@ -25,4 +25,9 @@ bool Model_NodeNormalsMatch(const NodeMatrix& n, bool normalize);
 
 // Draws batch index bi of m resident with node matrix `node` (the current GL state is the batch's). False when it
 // cannot (off, the node fails Model_NodeNormalsMatch): the caller then draws the batch with its loop.
+// The arrays it sets up stay on for the next batch: the caller calls Model_ResidentEnd after its batches.
 bool Model_DrawBatchResident(const Model& m, size_t bi, const NodeMatrix& node, bool normalize);
+void Model_ResidentEnd();   // the arrays off and the buffer unbound, as before the first resident batch
+
+// True for the identity (rotation 1, translation 0): drawn without a matrix of its own.
+bool Model_NodeIsIdentity(const NodeMatrix& n);

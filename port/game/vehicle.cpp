@@ -2414,6 +2414,7 @@ void Vehicle::render(const Model* m) const {
             }
             glEnd();
         }
+    Model_ResidentEnd();
     glPopMatrix();
     glDisable(GL_BLEND);
     glDisable(GL_ALPHA_TEST);
