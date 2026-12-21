@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Kryo.to
 // See LICENSE in the repository root.
+#include "os/prof.h"
 #include "worldrenderer.h"
 #include "os/le.h"
 #include "gfx/assets.h"
@@ -556,6 +557,7 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
     glEnableClientState(GL_NORMAL_ARRAY);
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 
+    PROF_LAP("world: clear, camera, lights");
     static const char* onlyTex = getenv("CTW_ONLYTEX");   // debug: draw a single texture
     // the draw culling (Amiga): projection x modelview once; the blocks are drawn in world space under it
     float mvp[16];
@@ -592,8 +594,10 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
             GLuint wt = textured ? Assets_Texture(4180) : 0;   // gGameDir[27]: the water texture
             if (wt) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, wt); } else glDisable(GL_TEXTURE_2D);
             uint32_t wc = tc_.ok() ? tc_.colour(0x16) : 0xFF806040u;
+            PROF_LAP("world: blocks, lists 0-1");
             renderWater(sea_, true, wc);
             renderWater(lake_, false, wc);
+            PROF_LAP("world: water");
             glDepthMask(GL_TRUE);
             glEnableClientState(GL_VERTEX_ARRAY);
             glEnableClientState(GL_NORMAL_ARRAY);
@@ -645,6 +649,7 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
             }
         }
     }
+    PROF_LAP("world: blocks, lists 2-11");
     if (lastSkipped) {   // as if the skipped last draw had set them
         if (lastTex) glBindTexture(GL_TEXTURE_2D, lastTex);
         glColor4f(lastColour[0], lastColour[1], lastColour[2], lastColour[3]);
@@ -662,10 +667,14 @@ void WorldRenderer::render(const WorldCamera& cam, int W, int H) {
 
     if (drawBeforeLights) {
         glEnable(GL_DEPTH_TEST);
+        PROF_LAP("world: blocks, water");
         drawBeforeLights();
+        PROF_LAP("world: props (drawBeforeLights)");
     }
     renderLightPools(cam);
+    PROF_LAP("world: light pools");
     renderLights(cam);
+    PROF_LAP("world: lamps");
 
     if (const char* pick = getenv("CTW_PICK")) {
         int px = 0, py = 0;

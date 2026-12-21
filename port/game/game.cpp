@@ -266,6 +266,7 @@ void Game::renderProps(const WorldCamera& cam, bool draw) {   // cDynamicPropMan
     Collision::cellOfPos(ex, ey, cx, cy);
     const int64_t range = (int64_t)(renderDistance + 40.f) << 12;   // about the streamed city around the camera
     const int cells = (int)(range >> 12) / 50 + 1;                   // collision cells are 50 units
+    const ViewCone cone = draw ? viewCone() : ViewCone{};             // (canSee's, once: the camera does not move)
     for (int dy = -cells; dy <= cells; ++dy)
         for (int dx = -cells; dx <= cells; ++dx) {
             const std::vector<Collision::Prop>* list = collision.props(cx + dx, cy + dy);
@@ -277,8 +278,8 @@ void Game::renderProps(const WorldCamera& cam, bool draw) {   // cDynamicPropMan
                 const int32_t at[3] = {p.x, p.y, p.z};
                 const int garage = garages.doorOf(p);
                 if (garage >= 0 && garages.controls(garage,p)) { // the linked door uses Process's pre-step position
-                    if (canSee(at, props.radius(p.prop))) garages.draw(*this,garage);
-                } else if (canSee(at, props.radius(p.prop))) props.draw(p);
+                    if (canSeeIn(cone, at, props.radius(p.prop))) garages.draw(*this,garage);
+                } else if (canSeeIn(cone, at, props.radius(p.prop))) props.draw(p);
             }
         }
     if (draw) {
@@ -439,18 +440,30 @@ void Game::viewCamera(WorldCamera& cam) const {
         cam.zFar = std::max(cam.zFar, std::hypot(renderDistance * 1.414214f, cam.eye[2]) + 30.f);
 }
 
-bool Game::canSee(const int32_t p[3], float r) const {   // the active camera's view frustum against a sphere
-    WorldCamera cam;
-    viewCamera(cam);
+Game::ViewCone Game::viewCone() const {
+    ViewCone v;
+    viewCamera(v.cam);
+    v.ty = tanf(v.cam.fovY * 3.14159265f / 360.f);
+    v.tx = v.ty * (float)OS_ScreenGetWidth() / std::max(1.f, (float)OS_ScreenGetHeight());
+    v.sy = std::sqrt(1 + v.ty * v.ty);
+    v.sx = std::sqrt(1 + v.tx * v.tx);
+    return v;
+}
+
+bool Game::canSeeIn(const ViewCone& v, const int32_t p[3], float r) {   // the view frustum against a sphere
+    const WorldCamera& cam = v.cam;
     float d[3] = {p[0] / 4096.f - cam.eye[0], p[1] / 4096.f - cam.eye[1], p[2] / 4096.f - cam.eye[2]};
     float z = d[0] * cam.fwd[0] + d[1] * cam.fwd[1] + d[2] * cam.fwd[2];
     if (z < cam.zNear - r || z > cam.zFar + r) return false;
     float x = d[0] * cam.right[0] + d[1] * cam.right[1] + d[2] * cam.right[2];
     float y = d[0] * cam.up[0] + d[1] * cam.up[1] + d[2] * cam.up[2];
-    float ty = tanf(cam.fovY * 3.14159265f / 360.f), tx = ty * (float)OS_ScreenGetWidth() / std::max(1.f, (float)OS_ScreenGetHeight());
-    if ((std::fabs(y) - z * ty) / std::sqrt(1 + ty * ty) > r) return false;
-    if ((std::fabs(x) - z * tx) / std::sqrt(1 + tx * tx) > r) return false;
+    if ((std::fabs(y) - z * v.ty) / v.sy > r) return false;
+    if ((std::fabs(x) - z * v.tx) / v.sx > r) return false;
     return true;
+}
+
+bool Game::canSee(const int32_t p[3], float r) const {   // the active camera's view frustum against a sphere
+    return canSeeIn(viewCone(), p, r);
 }
 
 bool Game::screenToWorld(float x, float y, int W, int H, float out[3]) const {
@@ -2416,15 +2429,20 @@ void Game::render(int W, int H) {
     }
     PROF_LAP("render: grade, cutscene, minigames");
     renderMissionHud(W, H);     // the screen fade and the objective line
+    PROF_LAP("render: HUD: mission HUD (fade, objective)");
 
     Hud_Begin(W, H);
     // cDeathArrestWatcher hides the mini HUD; so does a cutscene (eHudCutsceneDisplay)
     const bool hudShown = !pauseOpen && !deathScreen.active() && !cutscene;
     if (hudShown) gameplayHud.render(*this, W, H);
+    PROF_LAP("render: HUD: gameplay HUD (radar, meters)");
     if (showDebug) drawDebug(W, H);
     if (hudShown && !pdaOpen_ && !mapScreen.isOpen()) renderCoreAimAndTouch(W, H);
+    PROF_LAP("render: HUD: aim and touch");
     if (hudShown) WeaponHud_Render(*this, W, H);   // the game's HUD, under the mods' windows
+    PROF_LAP("render: HUD: weapon HUD");
     Plugins_DrawHud(W, H);
+    PROF_LAP("render: HUD: plugins");
     radio.renderApp(W, H, *this);
     renderPause(W, H);
     if (showFps && !showDebug) drawFps(W, H);   // over everything, the pause menu included

@@ -217,6 +217,10 @@ public:
     int32_t populationCentre_[3]{};
     uint32_t populationCursor_ = 0, populationFrame_ = 0;
     bool canSee(const int32_t pos[3], float radius) const;   // the drawn camera's frustum (rendering only)
+    // canSee's camera and cone, taken once for many tests (renderProps): the same results, bit for bit
+    struct ViewCone { WorldCamera cam; float ty, tx, sy, sx; };
+    ViewCone viewCone() const;
+    static bool canSeeIn(const ViewCone& v, const int32_t pos[3], float radius);
     void spawnGenerated(int infoId, const int32_t pos[3], int16_t heading, int palette);   // cCarGenManager -> CreateRandomCar
     void focus(int32_t out[3]) const;           // the player (or his car)
     void viewCamera(WorldCamera& cam) const;    // the active camera

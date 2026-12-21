@@ -191,6 +191,18 @@ glBegin and glEnd. What is left in a gameplay frame's drawing is mostly MiniGL's
 draws: the state capture after real state changes, the record, the ring copy) and the game's CPU work around the
 draws.
 
+## Step 8: where a gameplay frame's drawing goes (finer frame sections), and canSee once per pass
+
+Laps inside WorldRenderer::render and around the HUD parts (2026-12-21, 630 s, render 211.5 ms a frame):
+world blocks of render lists 0-1 (the opaque city) 68.9 ms, lists 2-11 11.1, water 1.1, props 31.5, lamps 7.4;
+markers/skidmarks/vehicles 28.6; HUD: gameplay (radar, meters) 18.9, mission (fade, objective line) 12.1; prop
+lights 8.9; effects 9.0. The bridge's glDrawArrays took 2.5 s per 10 s in this run against 1.1-1.2 s in the runs
+before, with the same draws (49, 64 k vertices): the first draws of a frame look like waits for the GPU or the ring,
+to be measured inside the driver.
+
+`Game::canSee` took the camera, a tanf and two square roots for every prop: `viewCone()` takes them once per
+renderProps pass and `canSeeIn` tests with the same expressions (the same results; PC screenshots identical).
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.
