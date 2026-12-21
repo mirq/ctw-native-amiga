@@ -83,13 +83,16 @@ enum {
     kMglMaxTextureSize = 2048,
     kMglUbyteArgb = 0x7019,
     // Evergreen minigl68k's array hints (r200_egarrays.c): under the static one an array span is copied into VRAM
-    // once, keyed by its address; GL_FASTEST forgets every key. Dynamic colours (CTW's addition) stay streamed.
+    // once, keyed by its address; GL_FASTEST forgets every key (kEgHintForgetRange: one range). Dynamic colours (CTW's addition) stay streamed.
     kEgHintStaticArrays = 0x52474c01,
     // Lighting in the vertex shader (features/gpu-vertex-work step 1): glHint(kEgHintObjectLight, (GLenum)p), p 12
     // floats K.xyz 0, A.rgba, D.rgb 0 (0 turns it off); a lit draw the driver refuses meanwhile is dropped and
     // counted, glGetIntegerv(kEgQueryObjLightDropped) answers the count since the last query.
     kEgHintObjectLight = 0x52474c06,
     kEgQueryObjLightDropped = 0x52474c07,
+    // glHint(kEgHintForgetRange, (GLenum)p), p {start, bytes}: the resident copies over those bytes are forgotten;
+    // glGetIntegerv(kEgHintForgetRange) answers 1 when the library understands it (features/minigl-rework step 1)
+    kEgHintForgetRange = 0x52474c0c,
     kEgHintDynamicColors = 0x52474c05,              // MGL_UBYTE_ARGB: colour array of A R G B bytes
     kMglUnsignedShort565 = 0x701A,       // MGL_UNSIGNED_SHORT_5_6_5: R5 G6 B5
     kMglUnsignedShortArgb4444 = 0x701B,  // MGL_UNSIGNED_SHORT_4_4_4_4: A4 R4 G4 B4 (r200_texture.c ConvertPixel),

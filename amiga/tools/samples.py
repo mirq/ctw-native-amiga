@@ -115,7 +115,7 @@ def main():
             return "minigl", "mgl:" + lookup(mgl, pc - mgl_base)
         if 0xF80000 <= pc < 0x1000000:
             return "rom", "ROM"
-        return "other", "other"
+        return "other", "other" if pc != 1 else "(frame in another layout)"
 
     first, last = max(0, int(a.t0 * 500) - start), max(0, min(count, int(a.t1 * 500) - start))
     self_ = collections.Counter()

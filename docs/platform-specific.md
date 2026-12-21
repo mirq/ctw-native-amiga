@@ -76,12 +76,16 @@ library loads but its init fails (`Radeon9200.chip` is not resident), so `OpenLi
   visits only kind-1 placements, indexed per cell at load (`visitLoadedDoorProps`). Any new code that walks
   `cells_` per frame has the same problem.
 - **The sampling profiler** (`CTW_SAMPLE=1`, amiga/src/amiga_sampler.cpp, features/render-perf): a priority-10 task
-  reads the game task's saved PC every ~2 ms (exec saves it at `tc_SPReg + 12` on this A4000 with the 68060; found
-  at start-up by calibration). `CTW_SAMPLE_FROM`/`_TO` (seconds) pick the window written to `T:ctw.samples`; post it
-  to the PC with `wget --post-file` and read it with `amiga/tools/samples.py` and the link maps (`-Wl,-Map`: the
-  hunk linker drops static functions' symbols). **Every timer.device clock read wakes the sampler early**, so
-  samples pile up right after clock reads: profile with `CTW_PROF=0`, which also turns off the GL bridge's own
-  timers. Double-precision FPU immediates are not trapped on this 68060 (timed).
+  reads the game task's saved PC every ~2 ms; its place in exec's saved frame is found at start-up by calibration.
+  On the A4000's 68060 the frame starts with exec's flag (-1: FPU registers saved), FPCR, FPSR and **FPIAR** (the
+  address of the last FPU instruction) at `tc_SPReg + 12`, and the PC is at +124. Until 2026-12-21 calibration took
+  FPIAR for the PC, so every integer stretch (most of MiniGL) was charged to the FPU instruction before it, as piles
+  on single instructions; it now takes the highest qualifying offset, and a frame with another flag is counted as
+  unknown. `CTW_SAMPLE_FROM`/`_TO` (seconds) pick the window written to `T:ctw.samples`; post it to the PC with
+  `wget --post-file` and read it with `amiga/tools/samples.py` and the link maps (`-Wl,-Map`: the hunk linker drops
+  static functions' symbols). **Every timer.device clock read wakes the sampler early**, so samples pile up right
+  after clock reads: profile with `CTW_PROF=0`, which also turns off the GL bridge's own timers. Double-precision
+  FPU immediates are not trapped on this 68060 (timed).
 - **World draws are culled in WorldRenderer on the Amiga** (`WorldRenderer_SetDrawCulling`, `CTW_DRAWCULL=0`
   off): the renderer issues every draw of every loaded block, and 14 of 15 lie outside the view; each still made
   ~7 state calls into MiniGL before the bridge dropped it. Each draw's box is kept from upload; the test is the

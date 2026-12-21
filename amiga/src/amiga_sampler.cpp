@@ -6,8 +6,10 @@
 //    above it (so time inside minigl68k or the ROM is charged to the game function that called it);
 //  - waiting (a GPU fence, the vertical blank): only that return address.
 // Exec's saved frame differs with the CPU and FPU, so the PC's place in it is found at start-up: the game's task
-// spins in a known function while the sampler looks for the lowest stack offset whose values fall inside it and
-// vary. The samples go to T:ctw.samples at shutdown; amiga/tools/samples.py turns them into a profile with nm.
+// spins in a known function while the sampler looks for the highest stack offset whose values fall inside it and
+// vary (the lowest is the FPU's FPIAR, which stays put through integer code). A frame saved in another layout (its
+// first long, exec's flag, differs from the calibration's: the FPU's registers not saved) is kept as PC 1, unknown. The samples
+// go to T:ctw.samples at shutdown; amiga/tools/samples.py turns them into a profile with nm.
 #include "amiga_sampler.h"
 #include <cstdio>
 #include <algorithm>
@@ -34,6 +36,7 @@ struct Shared {
     volatile long spinStop = 0;
     volatile ULONG codeLo = 0, codeHi = 0;   // the calibration spin's code, then the game's
     volatile long pcOffset = -1;             // bytes from tc_SPReg to the saved PC (-1: not known yet)
+    ULONG layout = 0;                        // the first long of the frames calibration saw
     Sample* samples = nullptr;
     volatile ULONG count = 0, waits = 0, calibrated = 0;
     ULONG fromSec = 0, toSec = 0xFFFFFFFFUL;   // CTW_SAMPLE_FROM / _TO: the window kept, by the system clock
@@ -87,6 +90,7 @@ void samplerTask() {
         if (offset >= 0) caller = callerIn(sp + (ULONG)offset + 4, top, g.codeLo, g.codeHi);   // (above the saved registers)
         if (g.calibrating) {
             if (state != TS_READY) continue;
+            if (!g.calibrated) std::memcpy(&g.layout, frame, 4);   // (the spin's FPU state stays saved: one layout)
             for (int o = 0; o + 4 <= kFrameBytes; o += 2) {
                 ULONG v;
                 std::memcpy(&v, frame + o, 4);
@@ -99,8 +103,12 @@ void samplerTask() {
         }
         if (offset < 0 || g.count >= kMaxSamples || elapsed < g.fromSec || elapsed >= g.toSec) continue;
         Sample& s = g.samples[g.count];
-        if (state == TS_READY) std::memcpy(&s.pc, frame + offset, 4);
-        else { s.pc = 0; ++g.waits; }   // waiting
+        if (state == TS_READY) {
+            ULONG layout;
+            std::memcpy(&layout, frame, 4);
+            if (layout == g.layout) std::memcpy(&s.pc, frame + offset, 4);
+            else s.pc = 1;
+        } else { s.pc = 0; ++g.waits; }   // waiting
         s.caller = caller;
         ++g.count;
     }
@@ -156,9 +164,12 @@ bool AmigaSampler_Start(const void* mglProbe) {
     AddTask(g_task, (APTR)&samplerTask, nullptr);
     atexit(AmigaSampler_Stop);       // an exit that skips Host_Shutdown must not leave the task running
     (void)calibrationSpin(&g.spinStop);   // until the sampler has seen kCalibrationSamples of it
+    // The highest such offset: on the A4000's 68060 the frame starts with exec's flag (-1: the FPU's registers
+    // saved), FPCR, FPSR and FPIAR (the address of the last FPU instruction, which also follows the spin), and ends
+    // with the exception frame's PC (dumped 2026-12-21: +12 FPIAR, +124 the PC).
     long best = -1;
     for (int o = 0; o < kFrameBytes / 2; ++o)
-        if (g.inside[o] * 10 >= g.calibrated * 9 && g.varied[o]) { best = o * 2; break; }
+        if (g.inside[o] * 10 >= g.calibrated * 9 && g.varied[o]) best = o * 2;
     printf("sampler: %lu calibration samples, the saved PC at tc_SPReg + %ld; game code %08lx-%08lx\n",
            (unsigned long)g.calibrated, best, (unsigned long)codeLo, (unsigned long)codeHi);
     g.codeLo = codeLo;

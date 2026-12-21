@@ -1231,6 +1231,57 @@ void testEvergreenHints() {
     GlMiniGL_SetEvergreenHints(false);
 }
 
+// A library that forgets one range (features/minigl-rework step 1): glBufferData and glDeleteBuffers forget their
+// storage's span, not every resident copy, and the static hint stays on.
+void testEvergreenForgetRange() {
+    fresh();
+    fk.rangeOffered = 1;
+    GlMiniGL_SetEvergreenHints(true);
+    static const float v[36] = {0};
+    GLuint b = 0;
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    CHECK2(fk.rangeForgets == 1 && fk.forgets == 0, fk.rangeForgets, fk.forgets);
+    CHECK2(fk.rangeBytes == sizeof v, fk.rangeBytes, sizeof v);
+    const unsigned long first = fk.rangeStart;
+    CHECK(first != 0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 12, (void*)0);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(fk.staticAtDraw == 1);
+    // the same size again: the same storage, rewritten
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    CHECK2(fk.rangeForgets == 2 && fk.rangeStart == first, fk.rangeForgets, fk.rangeStart);
+    const int hints = fk.hintCalls;
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(fk.staticAtDraw == 1);
+    CHECK2(fk.hintCalls == hints, fk.hintCalls, hints);   // the static hint stayed on
+    // another size: the old storage (freed) and then the new storage's span
+    glBufferData(GL_ARRAY_BUFFER, 2 * sizeof v, nullptr, GL_STATIC_DRAW);
+    CHECK2(fk.rangeForgets == 4 && fk.rangeBytes == 2 * sizeof v, fk.rangeForgets, fk.rangeBytes);
+    const unsigned long second = fk.rangeStart;
+    // deleted while the vertex array points into it: forgotten at the delete, and again when the orphan is freed
+    glDeleteBuffers(1, &b);
+    CHECK2(fk.rangeForgets == 5 && fk.rangeStart == second && fk.rangeBytes == 2 * sizeof v, fk.rangeForgets,
+           fk.rangeStart);
+    static float client[36];
+    glVertexPointer(3, GL_FLOAT, 0, client);   // the orphan is no longer pointed into
+    CHECK2(fk.rangeForgets == 6 && fk.rangeStart == second, fk.rangeForgets, fk.rangeStart);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    CHECK(fk.forgets == 0);
+    // hints off and on again with an older library: the probe is made again, and GL_FASTEST is back
+    GlMiniGL_SetEvergreenHints(false);
+    fk.rangeOffered = 0;
+    GlMiniGL_SetEvergreenHints(true);
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    CHECK2(fk.forgets == 1 && fk.rangeForgets == 6, fk.forgets, fk.rangeForgets);
+    glDeleteBuffers(1, &b);
+    GlMiniGL_SetEvergreenHints(false);
+}
+
 // Lit colours kept per buffer range: the same lighting is not computed again, a turned camera (rotation of the
 // modelview, the light set in the same frame) keeps them, new light colours or new buffer data light again, and the
 // kept colours equal what lighting every draw gives.
@@ -1686,6 +1737,7 @@ int main() {
     testCulling();
     testTextureCap();
     testEvergreenHints();
+    testEvergreenForgetRange();
     testLitCache();
     testImmediateBatch();
     testBlockMerging();

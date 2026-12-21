@@ -557,9 +557,9 @@ void GLAD_API_PTR w_Vertex2s(GLshort x, GLshort y) { imAdd((GLfloat)x, (GLfloat)
 struct Buf { unsigned char* data = nullptr; size_t size = 0; bool used = false; };
 void cullForget(GLuint buf);   // frustum culling, below: a buffer's kept boxes are dropped when its data changes
 void litForget(GLuint buf);    // lighting on the CPU, below: a buffer's lit colours likewise
-void egForget();               // Evergreen's resident array copies, below: all forgotten when buffer data changes
+void egForget(const void* p, size_t n);   // Evergreen's resident array copies of [p, p + n), below
 std::vector<Buf> g_bufs;   // index = name; [0] unused. Grows only in glGenBuffers (load time).
-std::vector<unsigned char*> g_orphans;
+std::vector<Buf> g_orphans;   // deleted buffers' storage an array still points into
 GLuint g_arrayBuffer = 0;
 
 struct ArrayState {
@@ -583,11 +583,13 @@ void applyTexCoord() { r.TexCoordPointer(g_tArr.size, g_tArr.type, g_tArr.stride
 // Frees orphaned storage no array points into any more.
 void collectOrphans() {
     for (size_t i = 0; i < g_orphans.size();) {
-        if (g_vArr.keep == g_orphans[i] || g_nArr.keep == g_orphans[i] || g_tArr.keep == g_orphans[i]) {
+        const unsigned char* data = g_orphans[i].data;
+        if (g_vArr.keep == data || g_nArr.keep == data || g_tArr.keep == data) {
             ++i;
             continue;
         }
-        std::free(g_orphans[i]);
+        egForget(data, g_orphans[i].size);   // (a draw may have kept a copy since the delete)
+        std::free(g_orphans[i].data);
         g_orphans[i] = g_orphans.back();
         g_orphans.pop_back();
     }
@@ -610,7 +612,7 @@ void GLAD_API_PTR w_DeleteBuffers(GLsizei n, const GLuint* names) {
         if (!b) continue;
         cullForget(names[i]);
         litForget(names[i]);
-        egForget();
+        egForget(b->data, b->size);
         bool referenced = false;
         for (ArrayState* a : {&g_vArr, &g_nArr, &g_tArr})
             if (a->buf == names[i]) {   // MiniGL keeps its pointer: it stays valid, owned by the orphan list
@@ -619,7 +621,7 @@ void GLAD_API_PTR w_DeleteBuffers(GLsizei n, const GLuint* names) {
                 a->buf = 0;
                 referenced = b->data != nullptr;
             }
-        if (referenced) g_orphans.push_back(b->data);
+        if (referenced) g_orphans.push_back(*b);
         else std::free(b->data);
         *b = Buf{};
         if (g_arrayBuffer == names[i]) g_arrayBuffer = 0;
@@ -637,17 +639,19 @@ void GLAD_API_PTR w_BufferData(GLenum target, GLsizeiptr size, const void* data,
     if (!b || size < 0) return;
     cullForget(g_arrayBuffer);   // new contents: the boxes of its ranges are measured again
     litForget(g_arrayBuffer);
-    egForget();
     if (!b->data || b->size != (size_t)size) {
         unsigned char* old = b->data;
+        const size_t oldSize = b->size;
         b->data = size ? (unsigned char*)std::malloc((size_t)size) : nullptr;
         b->size = b->data ? (size_t)size : 0;
         // the storage moved: arrays into this buffer follow before the old copy goes
         if (g_vArr.buf == g_arrayBuffer) applyVertex();
         if (g_nArr.buf == g_arrayBuffer) applyNormal();
         if (g_tArr.buf == g_arrayBuffer) applyTexCoord();
+        egForget(old, oldSize);   // freed: malloc may hand the address to an array that is not a buffer's
         std::free(old);
     }
+    egForget(b->data, b->size);   // (new storage too: malloc may hand back an address with copies still keyed on it)
     if (b->data && b->size) {
         if (data) std::memcpy(b->data, data, b->size);
         else std::memset(b->data, 0, b->size);
@@ -680,9 +684,9 @@ void GLAD_API_PTR w_TexCoordPointer(GLint size, GLenum type, GLsizei stride, con
 
 void freeBuffers() {
     for (Buf& b : g_bufs) std::free(b.data);
-    for (unsigned char* o : g_orphans) std::free(o);
+    for (Buf& o : g_orphans) std::free(o.data);   // (install and shutdown: no hints, nothing to forget)
     std::vector<Buf>().swap(g_bufs);
-    std::vector<unsigned char*>().swap(g_orphans);
+    std::vector<Buf>().swap(g_orphans);
     g_arrayBuffer = 0;
     g_vArr = g_nArr = g_tArr = ArrayState{};
 }
@@ -1165,12 +1169,21 @@ void GLAD_API_PTR w_DisableClientState(GLenum a) {
 // draw with an enabled normal array (or GL lighting, which the bridge does on the CPU there), and under its static
 // hint keeps array spans resident in VRAM instead of copying them each draw. A draw whose arrays all live in
 // buffer objects is static: the bridge's copies only change in glBufferData / glDeleteBuffers, which make MiniGL
-// forget every key (eg_forget). Client-memory arrays are rewritten by the game and are never static.
+// forget the copies over that storage (egForget: EG_HINT_FORGET_RANGE; an older library forgets every key with
+// GL_FASTEST), and the same when storage is freed. Client-memory arrays are rewritten by the game and are never
+// static.
 bool g_egHints = false;
 bool g_egStaticOn = false;
+bool g_egForgetRange = false;   // the library forgets one range (EG_HINT_FORGET_RANGE), not only every key
 
-void egForget() {
-    if (g_egHints) g_mglx.Hint(kEgHintStaticArrays, GL_FASTEST);
+void egForget(const void* p, size_t n) {
+    if (!g_egHints || !p || !n) return;
+    if (g_egForgetRange) {
+        const uint32_t range[2] = {(uint32_t)(uintptr_t)p, (uint32_t)n};   // read by MiniGL during the call
+        g_mglx.Hint(kEgHintForgetRange, (GLenum)(uintptr_t)range);
+        return;
+    }
+    g_mglx.Hint(kEgHintStaticArrays, GL_FASTEST);
     g_egStaticOn = false;   // GL_FASTEST also ends the static hint
 }
 
@@ -2110,6 +2123,12 @@ void GlMiniGL_SetEvergreenHints(bool on) {
     g_egStaticOn = false;
     if (on) g_mglx.Hint(kEgHintDynamicColors, GL_NICEST);   // the CPU-lit colours are rewritten every draw
     // the probe: an older library leaves an unknown glGetIntegerv name's output untouched
+    g_egForgetRange = false;
+    if (on) {
+        GLint understood = 0;
+        r.GetIntegerv(kEgHintForgetRange, &understood);
+        g_egForgetRange = understood == 1;
+    }
     g_gpuLitOffered = false;
     if (on) {
         GLint dropped = -1;

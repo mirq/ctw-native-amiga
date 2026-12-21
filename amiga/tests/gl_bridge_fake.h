@@ -61,6 +61,9 @@ typedef struct {
      * last drawn draw; draws to refuse while on (dropped, counted for EG_QUERY_OBJLIGHT_DROPPED) */
     int objOffered, objOn, objOnAtDraw, objRefuseNext, objDropped;
     float obj[12], objAtDraw[12];
+    /* EG_HINT_FORGET_RANGE: offered (answers the query), the calls and the last range */
+    int rangeOffered, rangeForgets;
+    unsigned long rangeStart, rangeBytes;
     int vstride;           /* glVertexPointer's stride */
     float drawX[16];       /* the first vertices' x at the last glDrawArrays (float positions) */
 } FkState;
