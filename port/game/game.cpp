@@ -273,6 +273,7 @@ void Game::renderProps(const WorldCamera& cam, bool draw) {   // cDynamicPropMan
             if (!list) continue;
             for (const Collision::Prop& p : *list) {
                 const int64_t ddx = p.x - ex, ddy = p.y - ey;
+                if (ddx > range || ddx < -range || ddy > range || ddy < -range) continue;   // (one axis alone: beyond)
                 if (ddx * ddx + ddy * ddy > range * range || p.state != 0) continue;   // (knocked: PropDynamics)
                 if (!draw) { props.lights(p, world.propLights); continue; }
                 const int32_t at[3] = {p.x, p.y, p.z};

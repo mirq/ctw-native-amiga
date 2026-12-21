@@ -212,6 +212,15 @@ the world's ~49 draws are ~30 ms of MiniGL and bridge work. The 4 MB resident-ar
 session (each time waiting for the GPU and copying every array again): 16 MB, 5 times. Gameplay drawing 148-215 ->
 141-187 ms a frame.
 
+## Step 10: the props' per-frame lookups
+
+With the 16 MB cache the opaque city's draws are ~17 ms (the 69 ms was the 4 MB cache emptying). The props were
+next (prop lights 8.8 + props 29.5 ms a frame): `PropLibrary::lights` scanned the whole light table for every prop in
+range (now a per-prop index in table order, built at load), `PropLibrary::radius` looked the model up in a map for
+every prop (now cached after its first call, which still loads the model then), and renderProps' distance test
+squares 64-bit values for every prop (a one-axis check first). The same lights, radii and props; PC screenshots
+identical by day and at night. A4000: prop lights 8.8 -> 5.7, props 29.5 -> 26.8 ms; gameplay drawing 135-178 ms.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

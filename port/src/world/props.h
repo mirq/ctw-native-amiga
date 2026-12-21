@@ -66,6 +66,8 @@ private:
     struct Light { uint16_t prop; uint8_t type; int32_t offset[3]; int32_t size; uint16_t colour; };
     std::vector<Def> defs_;
     std::vector<Light> lights_;
+    std::vector<std::vector<uint32_t>> lightsByProp_;
+    std::vector<float> radius_;   // radius(): per prop, -1 until first asked (a model's bounds do not change)   // per prop: its entries of lights_, in order (load)
     std::vector<Kind> kinds_;
     std::map<int, std::unique_ptr<Model>> models_;
     friend struct PropTestAccess;

@@ -61,6 +61,8 @@ bool PropLibrary::load() {
             l.colour = (uint16_t)colour;
             lights_.push_back(l);
         }
+    lightsByProp_.assign(defs_.size(), {});   // each prop's lights, in table order (lights() ran a scan per prop)
+    for (size_t i = 0; i < lights_.size(); ++i) lightsByProp_[lights_[i].prop].push_back((uint32_t)i);
     d.clear();
     if (Assets_Pak().read(gd[17], d))
         for (size_t at = 0; at + 16 <= d.size(); at += 16) {
@@ -150,10 +152,18 @@ const Model* PropLibrary::model(int prop) {
 }
 
 float PropLibrary::radius(int prop) {
+    // cached after the first call (which loads the model, as before): renderProps asks for every prop in range
+    if (prop >= 0 && (size_t)prop < radius_.size() && radius_[(size_t)prop] >= 0.f) return radius_[(size_t)prop];
     const Model* m = model(prop);
-    if (!m) return 1.f;
-    float r = 0;
-    for (int i = 0; i < 3; ++i) r = std::max({r, std::fabs(m->bboxMin[i]), std::fabs(m->bboxMax[i])});
+    float r = 1.f;
+    if (m) {
+        r = 0;
+        for (int i = 0; i < 3; ++i) r = std::max({r, std::fabs(m->bboxMin[i]), std::fabs(m->bboxMax[i])});
+    }
+    if (prop >= 0 && (size_t)prop < defs_.size()) {
+        if (radius_.size() < defs_.size()) radius_.resize(defs_.size(), -1.f);
+        radius_[(size_t)prop] = r;
+    }
     return r;
 }
 
@@ -206,8 +216,9 @@ void PropLibrary::shapes(const Collision::Prop& p, std::vector<Collision::Box>& 
 }
 
 void PropLibrary::lights(const Collision::Prop& p, std::vector<WorldLight>& out) const {
-    for (const Light& l : lights_) {
-        if (l.prop != p.prop) continue;
+    if (p.prop >= lightsByProp_.size()) return;   // (no light names a prop past the table)
+    for (uint32_t i : lightsByProp_[p.prop]) {
+        const Light& l = lights_[i];
         int32_t at[3];
         PropToWorld(p, l.offset, at);
         const int s = (int)std::min<int64_t>(((int64_t)l.size * 0xCCC) >> 12, 0x1000);   // cLight::Initalise
