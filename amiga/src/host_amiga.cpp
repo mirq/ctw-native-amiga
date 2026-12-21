@@ -499,6 +499,12 @@ void OS_ScreenSwapBuffers() {
             glGetIntegerv(0x52474c09, &waits);
             std::fprintf(stderr, "[%.0f s] MiniGL waited for the GPU: %.1f ms a frame (%ld waits)\n", now,
                          frames ? waitMs / (double)frames : 0.0, (long)waits);
+            // the array data written over the bus (0x52474c0a KB, 0x52474c0b ms in a timing build; older: 0)
+            GLint copiedKb = 0, copyMs = 0;
+            glGetIntegerv(0x52474c0a, &copiedKb);
+            glGetIntegerv(0x52474c0b, &copyMs);
+            std::fprintf(stderr, "[%.0f s] MiniGL copied arrays into VRAM: %.0f KB a frame (%.1f ms a frame)\n", now,
+                         frames ? copiedKb / (double)frames : 0.0, frames ? copyMs / (double)frames : 0.0);
         }
         reportSections(now, frames);
         frames = 0;
