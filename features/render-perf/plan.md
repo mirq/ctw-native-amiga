@@ -221,6 +221,16 @@ every prop (now cached after its first call, which still loads the model then), 
 squares 64-bit values for every prop (a one-axis check first). The same lights, radii and props; PC screenshots
 identical by day and at night. A4000: prop lights 8.8 -> 5.7, props 29.5 -> 26.8 ms; gameplay drawing 135-178 ms.
 
+## Step 11: strips and fans join merged blocks
+
+Of ~57 glBegin blocks a frame only 7 joined the one before; ~22 were refused because they were triangle strips or fans
+(DrawSheetSprite: every particle sprite a 4-vertex strip, ~20 a frame, each its own MiniGL draw). w_End now rewrites a
+held-back strip or fan as a triangle list (each triangle keeps its winding and its last, flat-shading vertex, in order)
+and holds it as GL_TRIANGLES, so the next one joins it. A4000: ~30 blocks a frame joined (was 7); "script props,
+vehicle lights, particles, effects" 13.2 -> 7.1 ms a frame; the bridge's glBegin..End time 1.5 -> 1.1 s per 10 s.
+Code review (Sonnet standing in for GLM/Sol): no blockers or majors; the fake's vertex capture now skips buffer
+offsets, and a strip-then-quads test was added.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

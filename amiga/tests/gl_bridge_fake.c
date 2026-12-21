@@ -122,6 +122,11 @@ static void f_DrawArrays(GLcontext c, GLenum mode, GLint first, GLsizei count)
     fk.objOnAtDraw = fk.objOn;
     memcpy(fk.objAtDraw, fk.obj, sizeof fk.obj);
     e = ev(FK_DRAW, (long)mode, first, count);
+    if ((unsigned long)fk.vptr > 0x10000UL) {   /* client memory, not a buffer offset */
+        int k;
+        for (k = 0; k < 16 && k < count; ++k)
+            fk.drawX[k] = *(const float *)((const unsigned char *)fk.vptr + (long)(first + k) * (fk.vstride ? fk.vstride : 12));
+    }
     e->f[0] = (float)fk.capOn[cap_slot(GL_LIGHTING)];
     e->f[1] = (float)fk.colorArray;
     fk.normalArrayAtDraw = fk.normalArray;
@@ -157,7 +162,7 @@ static void f_Normal3fv(GLcontext c, GLfloat *v)
     fk.normal[0] = v[0]; fk.normal[1] = v[1]; fk.normal[2] = v[2];
     ++fk.attrCalls;
 }
-static void f_VertexPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)s; (void)t; (void)st; fk.vptr = p; }
+static void f_VertexPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)s; (void)t; fk.vptr = p; fk.vstride = st; }
 static void f_NormalPointer(GLcontext c, GLenum t, GLsizei st, const GLvoid *p) { (void)c; (void)t; (void)st; fk.nptr = p; }
 static void f_ColorPointer(GLcontext c, GLint s, GLenum t, GLsizei st, const GLvoid *p)
 {

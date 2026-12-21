@@ -322,6 +322,7 @@ Immediate g_im;
 struct IVtx { float p[3]; unsigned char argb[4]; float t[2]; };   // 24 bytes, MiniGL's strides stay 4-aligned
 bool g_imBatch = false;   // (declared above, with the attribute setters)
 std::vector<IVtx> g_imBuf;   // grows to the largest block, kept
+std::vector<IVtx> g_imTmp;   // a strip or fan block, while it becomes triangles (kept too)
 
 void imSetup(GLenum mode) {
     g_im.in = true;
@@ -444,7 +445,9 @@ void GLAD_API_PTR w_Begin(GLenum mode) {
     const bool lit = litPrepare();   // colour per vertex: the current colour may change inside the block
     // joins the held-back block: the same whole-primitive mode, lighting and MiniGL state (nothing reached MiniGL
     // since, or the block would have been drawn)
-    if (g_pending && mode == g_pendMode && (mode == GL_TRIANGLES || mode == GL_QUADS) && lit == g_pendLit &&
+    // (a strip or fan joins as the triangles w_End makes of it)
+    const GLenum asMode = mode == GL_TRIANGLE_STRIP || mode == GL_TRIANGLE_FAN ? GL_TRIANGLES : mode;
+    if (g_pending && asMode == g_pendMode && (asMode == GL_TRIANGLES || asMode == GL_QUADS) && lit == g_pendLit &&
         imBatchable(mode, lit) && deferredClean() &&
         (lit ? !g_mglLightOn : (!cpuLightingMode() || g_mglLightOn == g_lightOn))) {
         imSetup(mode);
@@ -471,10 +474,25 @@ void GLAD_API_PTR w_End() {
         // whole primitives only (alone, MiniGL drops a short tail; merged, it would shift every later one)
         const size_t unit = g_im.mode == GL_TRIANGLES ? 3 : g_im.mode == GL_QUADS ? 4 : 1;
         if (g_imBuf.size() > g_blockStart) g_imBuf.resize(g_blockStart + (g_imBuf.size() - g_blockStart) / unit * unit);
+        GLenum pendMode = g_im.mode;
+        if (pendMode == GL_TRIANGLE_STRIP || pendMode == GL_TRIANGLE_FAN) {
+            // as triangles, so the next block can join it: each keeps its winding and its last vertex (the
+            // flat-shading one), in the strip's or fan's order
+            g_imTmp.assign(g_imBuf.begin() + (std::ptrdiff_t)g_blockStart, g_imBuf.end());
+            g_imBuf.resize(g_blockStart);
+            const bool fan = pendMode == GL_TRIANGLE_FAN;
+            for (size_t i = 0; i + 2 < g_imTmp.size(); ++i) {
+                const size_t a = fan ? 0 : (i & 1) ? i + 1 : i, b = fan ? i + 1 : (i & 1) ? i : i + 1;
+                g_imBuf.push_back(g_imTmp[a]);
+                g_imBuf.push_back(g_imTmp[b]);
+                g_imBuf.push_back(g_imTmp[i + 2]);
+            }
+            pendMode = GL_TRIANGLES;
+        }
         g_imBatch = false;
         ++g_imBatched;
         g_pending = true;
-        g_pendMode = g_im.mode;
+        g_pendMode = pendMode;
         g_pendLit = g_im.lit;
     } else if (g_imBatch) {
         g_imBatch = false;

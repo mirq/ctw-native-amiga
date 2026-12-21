@@ -1592,6 +1592,35 @@ void testBlockMerging() {
         const FkEvent* d = lastDraw();   // the second triangle starts at x = 100 (its colour slot holds the vertex's)
         CHECK(d != nullptr);
     }
+    // a strip and a fan (the sprites' quads): triangles, in their order and winding, last vertex kept; one draw
+    start = fk_n;
+    glBegin(GL_TRIANGLE_STRIP);
+    for (int k = 0; k < 4; ++k) glVertex2f((float)k, 0);   // x = 0 1 2 3
+    glEnd();
+    glBegin(GL_TRIANGLE_FAN);
+    for (int k = 0; k < 4; ++k) glVertex2f((float)(10 + k), 0);   // x = 10 11 12 13
+    glEnd();
+    CHECK2(drawsSince(start) == 0, drawsSince(start), 0);   // held back, the fan joined the strip
+    GlMiniGL_Sync();
+    CHECK2(drawsSince(start, &verts) == 1 && verts == 12, drawsSince(start), verts);
+    {
+        const FkEvent* d = lastDraw();
+        CHECK2(d != nullptr && d->a == GL_TRIANGLES, d ? d->a : -1, 0);
+        const float want[12] = {0, 1, 2, 2, 1, 3, 10, 11, 12, 10, 12, 13};
+        bool same = true;
+        for (int k = 0; k < 12; ++k) same &= fk.drawX[k] == want[k];
+        CHECK(same);
+    }
+    // a strip, then quads: not joined (a quad's triangles would differ under flat shading)
+    start = fk_n;
+    glBegin(GL_TRIANGLE_STRIP);
+    for (int k = 0; k < 4; ++k) glVertex2f((float)k, 0);
+    glEnd();
+    glBegin(GL_QUADS);
+    for (int k = 0; k < 4; ++k) glVertex2f((float)k, 1);
+    glEnd();
+    GlMiniGL_Sync();
+    CHECK2(drawsSince(start) == 2, drawsSince(start), 0);
     // the attribute stack restores a deferred switch
     glEnable(GL_TEXTURE_2D);
     glPushAttrib(GL_ENABLE_BIT);
