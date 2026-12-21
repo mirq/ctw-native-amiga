@@ -203,6 +203,15 @@ to be measured inside the driver.
 `Game::canSee` took the camera, a tanf and two square roots for every prop: `viewCone()` takes them once per
 renderProps pass and `canSeeIn` tests with the same expressions (the same results; PC screenshots identical).
 
+## Step 9: GPU waits measured; the resident-array cache 16 MB (Evergreen_MiniGL aa5963f)
+
+The 10 s report now prints MiniGL's GPU fence waits (glGetIntegerv 0x52474c08/09): 0-4 waits per 10 s, ~0 ms a frame
+in gameplay. The frame is CPU-bound; the swings of the world's draw time are not GPU waits. drawbench (new
+DB_TEXTURES, DB_TOGGLE): a lit 3000-vertex draw 0.49 ms, with a texture change 0.55, plus culling toggled 0.63 --
+the world's ~49 draws are ~30 ms of MiniGL and bridge work. The 4 MB resident-array cache was emptied 26 times a
+session (each time waiting for the GPU and copying every array again): 16 MB, 5 times. Gameplay drawing 148-215 ->
+141-187 ms a frame.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

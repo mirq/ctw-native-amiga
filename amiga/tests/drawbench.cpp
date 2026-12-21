@@ -4,12 +4,14 @@
 // vertices (position, normal, UV: WorldVertex's 32-byte layout), GL_LIGHT0, a texture, the depth test, GL_TRIANGLES.
 // Prints the time per glDrawArrays and per vertex. Variants through environment variables:
 //   DB_VERTS (per draw, default 3000), DB_DRAWS (per frame, default 15), DB_FRAMES (default 10),
-//   DB_LIGHT 0/1 (default 1), DB_TEX 0/1 (default 1), DB_NORMALS 0/1 (default 1).
+//   DB_LIGHT 0/1 (default 1), DB_TEX 0/1 (default 1), DB_NORMALS 0/1 (default 1),
+//   DB_TEXTURES (textures bound in turn, one per draw, default 1), DB_TOGGLE 0/1 (GL_CULL_FACE on/off in turn).
 // Run: drawbench >T:db.log (fullscreen screen in front; the log afterwards).
 #include <glad/gl.h>
 #include "os/os.h"
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -28,6 +30,8 @@ int main() {
     }
     const int verts = env("DB_VERTS", 3000) / 3 * 3, draws = env("DB_DRAWS", 15), frames = env("DB_FRAMES", 10);
     const bool light = env("DB_LIGHT", 1) != 0, tex = env("DB_TEX", 1) != 0, normals = env("DB_NORMALS", 1) != 0;
+    const int textures = std::max(1, std::min(env("DB_TEXTURES", 1), 16));
+    const bool toggle = env("DB_TOGGLE", 0) != 0;
     std::printf("drawbench: %d verts x %d draws x %d frames, light %d tex %d normals %d\n", verts, draws, frames, light,
                 tex, normals);
 
@@ -50,12 +54,14 @@ int main() {
 
     std::vector<unsigned short> pix(256 * 256);
     for (size_t i = 0; i < pix.size(); ++i) pix[i] = (unsigned short)(((i >> 3) & 1) ? 0xF800 : 0x07E0);
-    GLuint t = 0;
-    glGenTextures(1, &t);
-    glBindTexture(GL_TEXTURE_2D, t);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 256, 256, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pix.data());
+    GLuint t[16] = {};
+    glGenTextures(textures, t);
+    for (int i = 0; i < textures; ++i) {
+        glBindTexture(GL_TEXTURE_2D, t[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 256, 256, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pix.data());
+    }
 
     glViewport(0, 0, (int)OS_ScreenGetWidth(), (int)OS_ScreenGetHeight());
     glMatrixMode(GL_PROJECTION);
@@ -93,6 +99,8 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         for (int d = 0; d < draws; ++d) {
             const double d0 = OS_TimeAccurate();
+            if (textures > 1) glBindTexture(GL_TEXTURE_2D, t[d % textures]);
+            if (toggle) { if (d & 1) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); }
             glDrawArrays(GL_TRIANGLES, 0, verts);
             drawTime += OS_TimeAccurate() - d0;
         }

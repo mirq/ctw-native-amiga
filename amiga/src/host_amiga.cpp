@@ -493,6 +493,13 @@ void OS_ScreenSwapBuffers() {
                      "glBegin (%lu vertices, %lu merged into the one before); lit ranges kept %lu, lit again %lu\n",
                      now, frames, now - lastReport, frames / (now - lastReport), calls / frames, verts / frames,
                      blocks / frames, imVerts / frames, GlMiniGL_MergedBlocks() / frames, reused, relit);
+        {   // minigl68k's fence waits (Evergreen_MiniGL: glGetIntegerv 0x52474c08 ms, 0x52474c09 count; older: 0)
+            GLint waitMs = 0, waits = 0;
+            glGetIntegerv(0x52474c08, &waitMs);
+            glGetIntegerv(0x52474c09, &waits);
+            std::fprintf(stderr, "[%.0f s] MiniGL waited for the GPU: %.1f ms a frame (%ld waits)\n", now,
+                         frames ? waitMs / (double)frames : 0.0, (long)waits);
+        }
         reportSections(now, frames);
         frames = 0;
         lastReport = now;
