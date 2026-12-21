@@ -169,6 +169,38 @@ windows 112-129 ms). Left in MiniGL, ~1-3 ms each: the capture by state groups (
 colours, pointers, client states, hints from the bridge). The large levers are now draws and bytes: the user's
 option 2.
 
+## Step 7: a model's batches that draw alike in one draw (gfx/modelgpu, props.cpp, vehicle.cpp)
+
+The game's 426 models have 2489 batches; neighbours with the same texture, flags, node and alpha are split only by
+their visibility masks (with the mask in the key no two neighbours are alike; without it 2489 -> 1255 runs).
+PropLibrary::drawModel ignores the masks; Vehicle::render draws the batches its palette's bit selects. The resident
+buffer holds the batches' triangles in batch order, so a run of neighbours is one range: Model_BatchRunEnd finds
+the run (every batch visible under the caller's mask), Model_DrawBatchesResident draws it at once; the loops' state
+calls, the same for every batch of a run, are made once. The same triangles in the same order with the same state:
+the same picture. Resident path only (the Amiga); the immediate fallback and the PC draw batch by batch as before.
+The world's draws are one per texture already (1 of 608 could join its neighbour; PC count). Test: model_gpu_test
+(runs stop at another texture, flags, node, alpha, or a batch the mask hides).
+
+Measured (A4000): props 22.5 -> 22.3 ms: no gain in this scene. New frame sections inside renderProps (kept) and a
+counter (not kept): the player's view visits 513 props a frame and draws 11 of them, 31 batches, in 17.2 ms:
+~0.55 ms a batch; the walk over the 513 is the other ~6 ms. Kept for the vehicles and other scenes (no measured gain
+here).
+
+## Step 8: the bridge's lit draw (gl_minigl_emul.cpp gpuLitDraw, litPrepare)
+
+A prop batch is a lit array draw with a texture change: drawbench (DB_LIGHT=1, DB_TEXTURES=4, 30 vertices) measures
+0.43 ms a draw. Its profile (drawbench now times a frame at a time under CTW_SAMPLE, whose clock reads otherwise
+pile samples at the draw path's start) put a third in the bridge: litKey 9 %, w_DrawArrays 6.6 %, litPrepare 4.4 %.
+- gpuLitDraw built litKey's whole key (85 floats through FPU loads and stores) for K of light 0: litK0 does litKey's
+  check and that K with the same arithmetic (the same floats; litKey stays for the CPU path).
+- litPrepare did its work (8 enable checks, each light's direction normalised, the caps) for every lit draw: its
+  inputs but the matrices change only in rEnable (the lights, GL_NORMALIZE, GL_RESCALE_NORMAL, GL_COLOR_MATERIAL,
+  GL_LIGHTING), w_Lightfv, w_ColorMaterial, GlMiniGL_SetCpuLighting, w_PopAttrib and the install: they bump
+  g_litInGen, and litPrepare keeps its result while that and the matrix generation stay.
+drawbench: 0.43 -> 0.35 ms a lit draw. gl_bridge_test (the lighting tests change lights and caps between draws).
+A4000 game: props (the cells' loop) 22.3 -> 21.4 ms, gameplay drawing mean ~122.0 -> ~121.2 ms. Code review (steps 7
+and 8, Sonnet): no blockers or majors.
+
 ## Later steps
 
 - The ring copies of streamed arrays (EgArraysDraw's copy loop, ~6 % of the CPU): text, sprites, immediate blocks.

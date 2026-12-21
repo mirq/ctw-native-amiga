@@ -6,6 +6,7 @@
 //   DB_VERTS (per draw, default 3000), DB_DRAWS (per frame, default 15), DB_FRAMES (default 10),
 //   DB_LIGHT 0/1 (default 1), DB_TEX 0/1 (default 1), DB_NORMALS 0/1 (default 1),
 //   DB_TEXTURES (textures bound in turn, one per draw, default 1), DB_TOGGLE 0/1 (GL_CULL_FACE on/off in turn).
+// Under CTW_SAMPLE=1 the draws are timed a frame at a time (the sampler's clock-read bias).
 // Run: drawbench >T:db.log (fullscreen screen in front; the log afterwards).
 #include <glad/gl.h>
 #include "os/os.h"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 void AudioAhi_CloseAll() {}   // the host asks for it; no audio here
@@ -32,6 +34,10 @@ int main() {
     const bool light = env("DB_LIGHT", 1) != 0, tex = env("DB_TEX", 1) != 0, normals = env("DB_NORMALS", 1) != 0;
     const int textures = std::max(1, std::min(env("DB_TEXTURES", 1), 16));
     const bool toggle = env("DB_TOGGLE", 0) != 0;
+    // under the sampler (CTW_SAMPLE=1) the clock is read once a frame: every clock read wakes the sampler early, and
+    // reads around each draw would pile its samples at the start of the draw path
+    const char* sampling = std::getenv("CTW_SAMPLE");
+    const bool perDraw = !(sampling && std::strcmp(sampling, "0") != 0);
     std::printf("drawbench: %d verts x %d draws x %d frames, light %d tex %d normals %d\n", verts, draws, frames, light,
                 tex, normals);
 
@@ -97,13 +103,15 @@ int main() {
     for (int f = 0; f < frames; ++f) {
         const double f0 = OS_TimeAccurate();
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        const double l0 = perDraw ? 0 : OS_TimeAccurate();
         for (int d = 0; d < draws; ++d) {
-            const double d0 = OS_TimeAccurate();
+            const double d0 = perDraw ? OS_TimeAccurate() : 0;
             if (textures > 1) glBindTexture(GL_TEXTURE_2D, t[d % textures]);
             if (toggle) { if (d & 1) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); }
             glDrawArrays(GL_TRIANGLES, 0, verts);
-            drawTime += OS_TimeAccurate() - d0;
+            if (perDraw) drawTime += OS_TimeAccurate() - d0;
         }
+        if (!perDraw) drawTime += OS_TimeAccurate() - l0;
         OS_ScreenSwapBuffers();
         frameTime += OS_TimeAccurate() - f0;
         if (!Host_PumpEvents()) break;

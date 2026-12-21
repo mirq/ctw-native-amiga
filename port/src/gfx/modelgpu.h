@@ -27,6 +27,13 @@ bool Model_NodeNormalsMatch(const NodeMatrix& n, bool normalize);
 // cannot (off, the node fails Model_NodeNormalsMatch): the caller then draws the batch with its loop.
 // The arrays it sets up stay on for the next batch: the caller calls Model_ResidentEnd after its batches.
 bool Model_DrawBatchResident(const Model& m, size_t bi, const NodeMatrix& node, bool normalize);
+// The same for the run of batches first..last (Model_BatchRunEnd): one draw, as their triangles lie in a row.
+bool Model_DrawBatchesResident(const Model& m, size_t first, size_t last, const NodeMatrix& node, bool normalize);
+// The last batch of the run from batch i whose batches draw alike: neighbours in the array (so their triangles
+// follow each other in the resident buffer) with i's texture, flags, node and alpha, each with a bit of `mask` in
+// its visibility mask (~0u: every batch). The loops' state calls are the same for each batch of a run, so the run
+// drawn at once gives the same picture (features/minigl-rework: the batches split only by their masks).
+size_t Model_BatchRunEnd(const Model& m, size_t i, uint32_t mask);
 void Model_ResidentEnd();   // the arrays off and the buffer unbound, as before the first resident batch
 
 // True for the identity (rotation 1, translation 0): drawn without a matrix of its own.

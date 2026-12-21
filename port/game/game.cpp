@@ -286,9 +286,13 @@ void Game::renderProps(const WorldCamera& cam, bool draw) {   // cDynamicPropMan
             }
         }
     if (draw) {
+        PROF_LAP("props: the cells' props");
         propDynamics.render(*this);
+        PROF_LAP("props: prop dynamics");
         scriptSwaps.render(*this);
+        PROF_LAP("props: script swaps");
         safehouses.render(*this);
+        PROF_LAP("props: safehouses");
         glDisable(GL_LIGHTING);
         glDisable(GL_BLEND);
         glDisable(GL_ALPHA_TEST);

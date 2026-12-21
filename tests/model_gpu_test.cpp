@@ -71,6 +71,20 @@ int main() {
     turned.r[0][1] = 1e-6f;
     CHECK(!Model_NodeIsIdentity(turned));
 
+    // runs: neighbours with the same texture, flags, node and alpha, each visible under the mask
+    Model r{};
+    r.batches = {ModelBatch{1, 3, 0, 0, 0, 0, 1u, 0}, ModelBatch{1, 3, 0, 0, 0, 0, 2u, 3}, ModelBatch{1, 3, 0, 0, 0, 0, 1u, 6},
+                 ModelBatch{2, 3, 0, 0, 0, 0, 1u, 9}, ModelBatch{2, 3, 8, 0, 0, 0, 1u, 12}, ModelBatch{2, 3, 8, 1, 0, 0, 1u, 15},
+                 ModelBatch{2, 3, 8, 1, 7, 0, 1u, 18}};
+    CHECK(Model_BatchRunEnd(r, 0, ~0u) == 2);   // three of texture 1 (masks ignored)
+    CHECK(Model_BatchRunEnd(r, 0, 1u) == 0);    // batch 1 is not visible under mask 1: the run stops before it
+    CHECK(Model_BatchRunEnd(r, 2, 1u) == 2);    // the texture changes after it
+    CHECK(Model_BatchRunEnd(r, 3, ~0u) == 3);   // the flags change
+    CHECK(Model_BatchRunEnd(r, 4, ~0u) == 4);   // the node changes
+    CHECK(Model_BatchRunEnd(r, 5, ~0u) == 5);   // the alpha changes
+    CHECK(Model_BatchRunEnd(r, 6, ~0u) == 6);   // the last batch
+    CHECK(!Model_DrawBatchesResident(r, 0, 2, n, true));   // off: the loop draws
+
     std::printf("model_gpu_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

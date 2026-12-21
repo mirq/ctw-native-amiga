@@ -242,7 +242,8 @@ void PropLibrary::drawModel(const Model& model, const float M[16]) {
     glMultMatrixf(M);
     const float sc = m->scale;
     for (int pass = 0; pass < 2; ++pass)
-        for (const ModelBatch& b : m->batches) {
+        for (size_t bi = 0; bi < m->batches.size(); ++bi) {
+            const ModelBatch& b = m->batches[bi];
             if (((b.flags & 0x08) != 0) != (pass == 1)) continue;
             if (b.flags & 0x10) glDisable(GL_CULL_FACE); else glEnable(GL_CULL_FACE);
             if (b.flags & 0x07) glEnable(GL_LIGHTING); else glDisable(GL_LIGHTING);
@@ -253,8 +254,12 @@ void PropLibrary::drawModel(const Model& model, const float M[16]) {
             if (tex) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex); } else glDisable(GL_TEXTURE_2D);
             glColor4f(1, 1, 1, (float)((b.alpha + b.alpha * 31) >> 8) / 31.f);
             const NodeMatrix& nm = m->world[b.node < m->world.size() ? b.node : 0];
-            if (Model_Resident() &&   // (off on PC: no extra GL query there)
-                Model_DrawBatchResident(*m, (size_t)(&b - m->batches.data()), nm, glIsEnabled(GL_NORMALIZE))) continue;
+            // (resident: the batches after it that draw alike go in the same draw; off on PC: no extra GL query there)
+            const size_t last = Model_Resident() ? Model_BatchRunEnd(*m, bi, ~0u) : bi;
+            if (Model_Resident() && Model_DrawBatchesResident(*m, bi, last, nm, glIsEnabled(GL_NORMALIZE))) {
+                bi = last;
+                continue;
+            }
             glBegin(GL_TRIANGLES);
             for (uint32_t i = 2; i < b.count; ++i) {   // stitched triangle strip, degenerate triangles skipped
                 const ModelVertex* v[3] = {&m->verts[b.firstVertex + i - 2], &m->verts[b.firstVertex + i - 1], &m->verts[b.firstVertex + i]};

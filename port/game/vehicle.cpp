@@ -2378,7 +2378,8 @@ void Vehicle::render(const Model* m) const {
         W = &world;
     }
     for (int pass = 0; pass < 2; ++pass)
-        for (const ModelBatch& b : m->batches) {
+        for (size_t bi = 0; bi < m->batches.size(); ++bi) {
+            const ModelBatch& b = m->batches[bi];
             if (!(b.mask & inst)) continue;
             if (((b.flags & 0x08) != 0) != (pass == 1)) continue;
             if (b.flags & 0x10) glDisable(GL_CULL_FACE); else glEnable(GL_CULL_FACE);
@@ -2391,7 +2392,12 @@ void Vehicle::render(const Model* m) const {
             float alpha = (float)((b.alpha + b.alpha * 31) >> 8) / 31.f;
             glColor4f(1, 1, 1, alpha);
             const NodeMatrix& nm = (*W)[b.node < W->size() ? b.node : 0];
-            if (Model_DrawBatchResident(*m, (size_t)(&b - m->batches.data()), nm, true)) continue;   // GL_NORMALIZE: on above
+            // (resident: the visible batches after it that draw alike go in the same draw; GL_NORMALIZE: on above)
+            const size_t last = Model_Resident() ? Model_BatchRunEnd(*m, bi, inst) : bi;
+            if (Model_DrawBatchesResident(*m, bi, last, nm, true)) {
+                bi = last;
+                continue;
+            }
             glBegin(GL_TRIANGLES);
             for (uint32_t i = 2; i < b.count; ++i) {
                 const ModelVertex* v[3] = {&m->verts[b.firstVertex + i - 2], &m->verts[b.firstVertex + i - 1], &m->verts[b.firstVertex + i]};

@@ -202,6 +202,9 @@ namespace {
 // GL_RESCALE_NORMAL, GL_COLOR_MATERIAL, GL_LIGHTING), kept here as the bridge sets them: ~13 library queries a lit
 // draw before (features/minigl-rework step 2). A cap not set since the install is read from MiniGL once.
 uint32_t g_capKnown = 0, g_capOn = 0;
+// litPrepare's inputs but the matrices (the lights' shadows, the caps above, the colour material mode): a new value
+// whenever one may have changed, so litPrepare can keep its result (features/minigl-rework step 8)
+uint32_t g_litInGen = 1;
 int capBit(GLenum cap) {
     if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + 8) return (int)(cap - GL_LIGHT0);
     switch (cap) {
@@ -229,6 +232,7 @@ void rEnable(GLenum cap, bool on) {
     else r.Disable(cap);
     const int b = capBit(cap);
     if (b < 0) return;
+    ++g_litInGen;
     if (imInside()) {
         g_capKnown &= ~(1u << b);
         return;
@@ -872,6 +876,13 @@ void litReset() {
 // GL_LIGHTING on, the lights within the formula: fills the per-draw state and answers true.
 bool litPrepare() {
     if (!g_lit.cpu || g_im.in || !lightingOn() || g_lit.twoSide) return false;
+    // the inputs as at the last call: its result stands (the per-draw state it filled is untouched since)
+    static uint32_t inGen = 0, matGen = 0;
+    static bool kept = false;
+    if (inGen == g_litInGen && matGen == g_matrixGen) return kept;
+    inGen = g_litInGen;
+    matGen = g_matrixGen;
+    kept = false;
     g_lit.count = 0;
     for (int i = 0; i < kLights; ++i) {
         if (!rIsEnabled(GL_LIGHT0 + i)) continue;
@@ -917,6 +928,7 @@ bool litPrepare() {
     }
     g_lit.cm = rIsEnabled(GL_COLOR_MATERIAL);
     g_lit.cmMode = g.cmMode;
+    kept = true;
     return true;
 }
 
@@ -1025,6 +1037,28 @@ bool litKey(const float* color, float* key, float K[kLights][3]) {
     return true;
 }
 
+// litKey's check and its K for light 0, without the rest of the key: the vertex shader takes one light
+// (gpuLitDraw). The same arithmetic as litKey's, so the same K.
+bool litK0(float K0[3]) {
+    const float* M = g_lit.nm;   // row-major
+    float len2[3];
+    for (int c = 0; c < 3; ++c) len2[c] = M[c] * M[c] + M[3 + c] * M[3 + c] + M[6 + c] * M[6 + c];
+    const float d01 = M[0] * M[1] + M[3] * M[4] + M[6] * M[7], d02 = M[0] * M[2] + M[3] * M[5] + M[6] * M[8];
+    const float d12 = M[1] * M[2] + M[4] * M[5] + M[7] * M[8];
+    const float tol = 1e-4f * len2[0];
+    if (std::fabs(len2[1] - len2[0]) > tol || std::fabs(len2[2] - len2[0]) > tol || std::fabs(d01) > tol ||
+        std::fabs(d02) > tol || std::fabs(d12) > tol || len2[0] <= 0.0f)
+        return false;
+    const float f = g_lit.normalize ? 1.0f / std::sqrt(len2[0]) : g_lit.scale;
+    if (g_lit.count) {
+        const float* L = g_lit.L[0];
+        for (int c = 0; c < 3; ++c) K0[c] = (M[c] * L[0] + M[3 + c] * L[1] + M[6 + c] * L[2]) * f;
+    } else {
+        K0[0] = K0[1] = K0[2] = 0.0f;
+    }
+    return true;
+}
+
 // litVertex through the key: the same arithmetic with M applied to L instead of n.
 void litVertexK(const float* n, const float K[kLights][3], const float* color, unsigned char* o) {
     const float* ca;
@@ -1073,14 +1107,14 @@ bool gpuLitDraw(GLenum mode, GLint first, GLsizei count) {
     const float* np = (const float*)arrayPointer(g_nArr);
     if (!g_lit.normalArray || !np || g_nArr.type != GL_FLOAT || g_colorArrayOn) { ++g_gpuLitWhy[1]; return false; }
     if (!litPrepare() || g_lit.count > 1) { ++g_gpuLitWhy[2]; return false; }
-    float key[kLitKey], K[kLights][3];
-    if (!litKey(g.color, key, K)) { ++g_gpuLitWhy[3]; return false; }
+    float K0[3];
+    if (!litK0(K0)) { ++g_gpuLitWhy[3]; return false; }
     const float* ca;
     const float* cd;
     litMaterial(g.color, ca, cd);
     float p[12];
     for (int k = 0; k < 3; ++k) {
-        p[k] = g_lit.count ? K[0][k] : 0.0f;
+        p[k] = g_lit.count ? K0[k] : 0.0f;
         p[4 + k] = g_lit.sceneAmb[k] * ca[k] + (g_lit.count ? g_lit.la[0][k] * ca[k] : 0.0f);
         p[8 + k] = g_lit.count ? g_lit.ld[0][k] * cd[k] : 0.0f;
     }
@@ -1181,6 +1215,7 @@ void litArraysDone() {
 
 void GLAD_API_PTR w_Lightfv(GLenum light, GLenum pname, const GLfloat* p) {
     GlMiniGL_Sync();
+    ++g_litInGen;
     r.Lightfv(light, pname, p);
     if (light < GL_LIGHT0 || light >= GL_LIGHT0 + (GLenum)kLights || !p) return;
     LightShadow& l = g_lit.light[light - GL_LIGHT0];
@@ -1888,6 +1923,7 @@ void GLAD_API_PTR w_PolygonMode(GLenum face, GLenum mode) {
 void GLAD_API_PTR w_ColorMaterial(GLenum face, GLenum mode) {
     GlMiniGL_Sync();
     g.cmFace = face; g.cmMode = mode; g.known |= kColorMat;
+    ++g_litInGen;
     r.ColorMaterial(face, mode);
 }
 void GLAD_API_PTR w_ClearColor(GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
@@ -2015,6 +2051,7 @@ void GLAD_API_PTR w_PushAttrib(GLbitfield mask) {
 
 void GLAD_API_PTR w_PopAttrib() {
     GlMiniGL_Sync();
+    ++g_litInGen;   // (the shadow's colour material mode may come back with the state)
     if (g_overflow > 0) {
         --g_overflow;
         return;
@@ -2107,6 +2144,7 @@ namespace {
 // (MiniGL's context starts in the GL default state), so a push right after the install saves known values.
 void seedState() {
     g_capKnown = 0;   // (MiniGL's caps read again when asked)
+    ++g_litInGen;
     ++g_matrixGen;    // (and its matrices)
     GLfloat f[4];
     r.GetFloatv(GL_VIEWPORT, f);
@@ -2138,6 +2176,7 @@ void GlMiniGL_Shutdown() {
 
 void GlMiniGL_SetCpuLighting(bool on) {   // the game's GL_LIGHTING moves between the shadow and MiniGL's own
     if (on == g_lit.cpu) return;
+    ++g_litInGen;
     if (on) {
         g_lightOn = g_mglLightOn = r.IsEnabled(GL_LIGHTING) != 0;
         g_lit.cpu = true;

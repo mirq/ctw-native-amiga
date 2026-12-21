@@ -77,13 +77,30 @@ bool Model_NodeNormalsMatch(const NodeMatrix& n, bool normalize) {
     return true;
 }
 
+size_t Model_BatchRunEnd(const Model& m, size_t i, uint32_t mask) {
+    const ModelBatch& a = m.batches[i];
+    size_t j = i;
+    while (j + 1 < m.batches.size()) {
+        const ModelBatch& b = m.batches[j + 1];
+        if (b.texture != a.texture || b.flags != a.flags || b.node != a.node || b.alpha != a.alpha || !(b.mask & mask))
+            break;
+        ++j;
+    }
+    return j;
+}
+
 bool Model_DrawBatchResident(const Model& m, size_t bi, const NodeMatrix& node, bool normalize) {
-    if (!g_resident || bi >= m.batches.size() || !Model_NodeNormalsMatch(node, normalize)) {
+    return Model_DrawBatchesResident(m, bi, bi, node, normalize);
+}
+
+bool Model_DrawBatchesResident(const Model& m, size_t bi, size_t last, const NodeMatrix& node, bool normalize) {
+    if (!g_resident || bi > last || last >= m.batches.size() || !Model_NodeNormalsMatch(node, normalize)) {
         Model_ResidentEnd();   // (the caller's loop draws it: no arrays of ours left on)
         return false;
     }
     ModelGpu* g = gpuFor(m);
-    if (!g->count[bi]) return true;   // only degenerate triangles: the loop draws nothing either
+    const GLsizei count = g->first[last] + g->count[last] - g->first[bi];
+    if (!count) return true;   // only degenerate triangles: the loop draws nothing either
     // the arrays stay set up for the model's next batch (they cost ~20 GL calls a batch, features/render-perf)
     if (g_activeBuf != g->buf) {
         if (!g_activeBuf) {
@@ -104,7 +121,7 @@ bool Model_DrawBatchResident(const Model& m, size_t bi, const NodeMatrix& node, 
         glPushMatrix();
         glMultMatrixf(M);
     }
-    glDrawArrays(GL_TRIANGLES, g->first[bi], g->count[bi]);
+    glDrawArrays(GL_TRIANGLES, g->first[bi], count);
     if (!identity) glPopMatrix();
     return true;
 }
