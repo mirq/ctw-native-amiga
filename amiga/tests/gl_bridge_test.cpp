@@ -1612,9 +1612,11 @@ void testBlockMerging() {
         CHECK(same);
     }
     // glColor4ub's bytes reach the batched vertices unchanged, and the float colour is i / 255
-    for (int v : {0, 1, 127, 128, 254, 255}) {
+    for (int v = 0; v < 256; ++v) {   // (every byte; 3ub and 4ubv on some)
         start = fk_n;
-        glColor4ub((GLubyte)v, (GLubyte)(255 - v), (GLubyte)v, (GLubyte)(v ^ 0x55));
+        const GLubyte c4[4] = {(GLubyte)v, (GLubyte)(255 - v), (GLubyte)v, (GLubyte)(v ^ 0x55)};
+        if (v % 3 == 1) glColor4ubv(c4);
+        else glColor4ub(c4[0], c4[1], c4[2], c4[3]);
         float cf[4];
         glGetFloatv(GL_CURRENT_COLOR, cf);
         CHECK(cf[0] == v / 255.0f && cf[1] == (255 - v) / 255.0f && cf[3] == (v ^ 0x55) / 255.0f);
@@ -1625,6 +1627,15 @@ void testBlockMerging() {
         const FkEvent* d = lastDraw();
         CHECK2(d && d->f[1] == 1.f && d->f[2] == v / 255.0f && d->f[3] == (255 - v) / 255.0f &&
                d->f[4] == v / 255.0f && d->f[5] == (v ^ 0x55) / 255.0f, v, 0);
+    }
+    glColor3ub(1, 2, 254);   // (alpha 255)
+    glBegin(GL_TRIANGLES);
+    glVertex2f(0, 0); glVertex2f(1, 0); glVertex2f(0, 1);
+    glEnd();
+    GlMiniGL_Sync();
+    {
+        const FkEvent* d = lastDraw();
+        CHECK(d && d->f[2] == 1 / 255.0f && d->f[3] == 2 / 255.0f && d->f[4] == 254 / 255.0f && d->f[5] == 1.f);
     }
     // a strip, then quads: not joined (a quad's triangles would differ under flat shading)
     start = fk_n;
