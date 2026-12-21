@@ -64,6 +64,7 @@ typedef struct {
     /* EG_HINT_FORGET_RANGE: offered (answers the query), the calls and the last range */
     int rangeOffered, rangeForgets;
     int isEnabledCalls;    /* glIsEnabled calls that reached the fake */
+    int mvReads;           /* glGetFloatv(GL_MODELVIEW_MATRIX) calls that reached the fake */
     unsigned long rangeStart, rangeBytes;
     int vstride;           /* glVertexPointer's stride */
     float drawX[16];       /* the first vertices' x at the last glDrawArrays (float positions) */

@@ -131,9 +131,19 @@ QUERIES = {'glGetError', 'glGetFloatv', 'glGetIntegerv', 'glGetBooleanv', 'glGet
            'glGetTexLevelParameteriv', 'glGetTexParameteriv'}
 
 
+# Calls that change MiniGL's matrices: their thunks call MglBridge_TouchMatrix() (a held block drawn, then the
+# bridge's matrix generation bumped: its copies of the matrices are read again, features/minigl-rework step 5)
+MATRIX = {'glFrustum', 'glLoadIdentity', 'glLoadMatrixd', 'glLoadMatrixf', 'glMultMatrixd', 'glMultMatrixf', 'glOrtho',
+          'glPopMatrix', 'glPushMatrix', 'glRotated', 'glRotatef', 'glScaled', 'glScalef', 'glTranslated',
+          'glTranslatef'}
+
+
 def write_minigl(dispatch_h, c_out, cpp_out, glad, used):
     have = set(re.findall(r'^#define (gl[A-Z][A-Za-z0-9]*) MGLD_', dispatch_h.read_text(), re.M))
     names = sorted(n for n in used if n in glad and n in have)
+    for n in names:   # a matrix call outside MATRIX would leave the bridge's copies of the matrices stale
+        if re.search(r'Matrix|Rotate|Scale|Translate|Ortho|Frustum', n) and n not in MATRIX and n != 'glMatrixMode':
+            raise SystemExit(f'gen_gltable: {n} looks like a matrix call: add it to MATRIX (or to the exceptions)')
     for _, mgl, _ in EXTRAS:
         if mgl not in have:
             raise SystemExit(f'gen_gltable: {mgl} is not in the dispatch header')
@@ -142,14 +152,19 @@ def write_minigl(dispatch_h, c_out, cpp_out, glad, used):
          ' * int in MiniGL\'s header), because the game calls them through glad\'s function pointer types; the arguments',
          ' * are converted to MiniGL\'s own types at the call.',
          ' * Every thunk but the pure queries first calls MglBridge_Touch() (gl_minigl_emul.cpp): a glBegin block the',
-         ' * bridge holds back is drawn, and its deferred state applied, before anything else reaches MiniGL. */',
-         '#include <libraries/minigl_dispatch.h>', '', 'extern void MglBridge_Touch(void);', '']
+         ' * bridge holds back is drawn, and its deferred state applied, before anything else reaches MiniGL.',
+         ' * The matrix calls call MglBridge_TouchMatrix() instead: the same, and the bridge\'s copies of the matrices',
+         ' * are read again. */',
+         '#include <libraries/minigl_dispatch.h>', '', 'extern void MglBridge_Touch(void);',
+         'extern void MglBridge_TouchMatrix(void);', '']
     prims = glad_primitives()
     for n in names:
         ret, params = glad[n]
         decls, args = thunk_params(params, prims)
         call = f'{n}({", ".join(args)})'
-        if n not in QUERIES:
+        if n in MATRIX:
+            call = f'(MglBridge_TouchMatrix(), {call})'
+        elif n not in QUERIES:
             call = f'(MglBridge_Touch(), {call})'
         rptr, rbase = split_type(ret)
         if ret == 'void':

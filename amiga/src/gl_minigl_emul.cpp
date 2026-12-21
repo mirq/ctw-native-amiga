@@ -192,6 +192,10 @@ void GlMiniGL_Sync() {
     g_syncing = false;
 }
 extern "C" void MglBridge_Touch(void) { GlMiniGL_Sync(); }
+// MiniGL's matrices change only through the generated thunks of the matrix calls (gen_gltable.py MATRIX): the
+// bridge's copies of them (frustum culling, lighting) are read again after a new generation.
+uint32_t g_matrixGen = 1;
+extern "C" void MglBridge_TouchMatrix(void) { GlMiniGL_Sync(); ++g_matrixGen; }
 namespace {
 
 // MiniGL's enables of the caps the bridge asks about at every lit draw or block (the lights, GL_NORMALIZE,
@@ -757,6 +761,8 @@ void cullForget(GLuint buf) {   // the buffer's data changed or it was deleted: 
 inline uint32_t cullGen(GLuint buf) { return buf < g_cull.gen.size() ? g_cull.gen[buf] : 0; }
 
 // True when the draw can be skipped.
+float g_cullM[16];            // projection * modelview as of g_cullGen
+uint32_t g_cullGen = 0;
 bool cullDraw(GLenum mode, GLint first, GLsizei count) {
     // VBO ranges at offset 0 only (the key has no offset or stride; the world's blocks are drawn so), and not the
     // tiny ranges of debug paths (one triangle per draw would fill the cache)
@@ -787,13 +793,17 @@ bool cullDraw(GLenum mode, GLint first, GLsizei count) {
     }
     const Box& b = it->second;
     if (!b.valid) return false;
-    float mv[16], pr[16], m[16];
-    r.GetFloatv(GL_MODELVIEW_MATRIX, mv);
-    r.GetFloatv(GL_PROJECTION_MATRIX, pr);
-    for (int c = 0; c < 4; ++c)   // m = pr * mv, column-major
-        for (int rr = 0; rr < 4; ++rr)
-            m[c * 4 + rr] = pr[rr] * mv[c * 4] + pr[4 + rr] * mv[c * 4 + 1] + pr[8 + rr] * mv[c * 4 + 2] +
-                            pr[12 + rr] * mv[c * 4 + 3];
+    float* const m = g_cullM;
+    if (g_cullGen != g_matrixGen) {   // (the matrices as they were at the last draw: the product kept)
+        float mv[16], pr[16];
+        r.GetFloatv(GL_MODELVIEW_MATRIX, mv);
+        r.GetFloatv(GL_PROJECTION_MATRIX, pr);
+        for (int c = 0; c < 4; ++c)   // m = pr * mv, column-major
+            for (int rr = 0; rr < 4; ++rr)
+                m[c * 4 + rr] = pr[rr] * mv[c * 4] + pr[4 + rr] * mv[c * 4 + 1] + pr[8 + rr] * mv[c * 4 + 2] +
+                                pr[12 + rr] * mv[c * 4 + 3];
+        g_cullGen = g_matrixGen;
+    }
     unsigned outside = 0x3F;   // bit per plane: every corner is outside it so far
     for (int corner = 0; corner < 8 && outside; ++corner) {
         const float x = (corner & 1) ? b.hi[0] : b.lo[0], y = (corner & 2) ? b.hi[1] : b.lo[1],
@@ -875,6 +885,12 @@ bool litPrepare() {
         for (int k = 0; k < 3; ++k) { g_lit.la[g_lit.count][k] = l.amb[k]; g_lit.ld[g_lit.count][k] = l.dif[k]; }
         ++g_lit.count;
     }
+    // the normal matrix of the modelview, kept while the matrices stay (g_matrixGen)
+    static uint32_t nmGen = 0;
+    static float nmKept[9];
+    if (nmGen == g_matrixGen) {
+        std::memcpy(g_lit.nm, nmKept, sizeof nmKept);
+    } else {
     float m[16];
     r.GetFloatv(GL_MODELVIEW_MATRIX, m);
     // A = the 3x3 (column-major m: A[row][col] = m[col * 4 + row]); the normal matrix is cofactor(A) / det(A).
@@ -888,6 +904,10 @@ bool litPrepare() {
     const float nm[9] = {c00 * inv, c01 * inv, c02 * inv, c10 * inv, c11 * inv, c12 * inv, c20 * inv, c21 * inv,
                          c22 * inv};
     std::memcpy(g_lit.nm, nm, sizeof nm);
+    std::memcpy(nmKept, nm, sizeof nm);
+    nmGen = g_matrixGen;
+    }
+    const float* nm = g_lit.nm;
     g_lit.normalize = rIsEnabled(GL_NORMALIZE);
     g_lit.scale = 1.0f;
     if (!g_lit.normalize && rIsEnabled(GL_RESCALE_NORMAL)) {   // 1 / |third row of the inverse|
@@ -2087,6 +2107,7 @@ namespace {
 // (MiniGL's context starts in the GL default state), so a push right after the install saves known values.
 void seedState() {
     g_capKnown = 0;   // (MiniGL's caps read again when asked)
+    ++g_matrixGen;    // (and its matrices)
     GLfloat f[4];
     r.GetFloatv(GL_VIEWPORT, f);
     for (int i = 0; i < 4; ++i) g.viewport[i] = (GLint)f[i];

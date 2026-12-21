@@ -87,6 +87,69 @@ Code review 2 (Sonnet): no blockers or majors; a cap changed inside glBegin (Min
 instead of kept (applied, after the A4000 run; no game path does it). Not applied: more test cases (GL_LIGHTING
 under CPU lighting, a second install, GL_LIGHTING_BIT pops).
 
+## The draw path, measured (2026-12-21; the user chose the full rework, then fewer draws)
+
+MiniGL by stage in gameplay (corrected profile, line-level through the DWARF line table of `-S -g` builds):
+EgArraysDraw + cache ~4 % of the CPU without its copies (~10 ms a frame), the emitter 3.8 % (~9.5 ms), GL entry
+points ~2.8 % after step 2 (~7 ms), the state capture 2.8 % (~7 ms); the vertex copies ~6 % (~15 ms). The profile
+is flat: no line but the copy loop and the command words' VRAM mirror stores (`eg_cp.h:69`, ~0.9 %) above 0.2 %.
+Timing build (stage timers, ~19 us each subtracted): per array draw checks ~25 us, capture ~90-100 us, cache
+lookups ~40 us, record ~25 us, the emitter's work per record ~107 us. 41 % of draws take a full capture and a full
+emit; ~21.6 MiniGL entry calls per draw; ~3 serial bumps per draw.
+
+## Step 3: the emitter emits only the state groups whose header words changed (eg_emit.c Draw)
+
+Today an array record either matches the previous one in every header word but the textures and the MVP (the fast
+path: textures, constants, vertex buffers, draw) or re-derives everything (targets, fragment, scissor, textures,
+raster, both shaders, both constant sets). Step 3 keeps the fast path and replaces the all-or-nothing choice by a
+mask of the groups whose words differ from the previous array record (PrevHdr) in the same buffer:
+
+| group | header words (and record words) | emit |
+|---|---|---|
+| targets and depth | 2, 3, depth bits of 5 | SetTargets |
+| fragment | 14, 5's blend/alpha/suppress bits | EmitFragment |
+| scissor | 6-9 | EmitScissor |
+| texture 0 / 1 | 4, 11-13 / 15-18 | EmitTexture (as now in the fast path) |
+| raster | 37-43 (viewport, depth range, cull, face, point size) | EmitRaster |
+| shaders | the VS and PS keys (formats, offsets, texture bits, flat, lit, K.w) | GetShader x2, BindShaders |
+| constants | 21-36 (MVP), the lit record's K/A/D, 20 (PS constant) | BindVsConst(N), BindPsConst |
+
+The shaders' keys are computed every time (cheap) and compared with the last bound pair, not derived from word
+ranges. Anything outside an array record after another (Draw of the old path, a clear, a new buffer) keeps today's
+full path. The emitter's own shadows (Sh, VbufShadow, SampShadow, CoalHdr) are untouched.
+Proof: the same command words as today for a synthetic record sequence (a host test of eg_emit.c built for the PC,
+if it links without the device, else the A4000: screenshots of the city, props, HUD); emit fast/full counters; the
+emitter's stage timer per record; frame sections.
+
+Measured: 75 % of the full emits became deltas (41788 of 55420), and the frame did not move (gameplay mean ~123.6 ms
+against ~123.5). The emitter's cost is in what every record writes (textures, vertex buffers, constants, the draw,
+mirrored into VRAM), not in deriving the unchanged groups. **Reverted** (no measurable gain). The timing build keeps a
+histogram of CurrentContext's callers (the entry calls by GL function, below).
+
+## Step 4: state groups in the capture (r200_state.c, r200_geometry.c)
+
+The capture cache is keyed on one serial that every state call bumps. Each of the ~50 BumpSemanticStateSerial
+sites bumps a group serial as well (the groups of step 3); a site not converted bumps all of them, as today. A draw
+whose groups changed recaptures only those groups' header words from the cached capture (generalising
+R68KPatchCaptureTexture, which already does it for the textures and the MVP). Converted first: the hottest sites of
+the timing build's bump histogram.
+
+## Step 5: fewer MiniGL calls a draw from the bridge
+
+~21.6 entry calls a draw at ~1.9 us each. The timing build's histogram of CurrentContext's return addresses, shifted
+onto the game's thunks (one offset puts all 27 game-side callers on a return address after a jsr): per draw
+glGetFloatv 2.6, glColor4f 2.0, glEnableClientState 1.75, glEnable/glDisable 1.6, glHint 1.3, glVertexPointer and
+glTexCoordPointer 1.1 each, glDrawArrays 1.0, glIsEnabled 0.9, glBindTexture 0.8, glGetIntegerv 0.6 (its 32 slots
+were full: glPopMatrix and others are missing).
+
+5a, the matrices: the bridge's frustum culling read the modelview and the projection from MiniGL and multiplied them
+for every buffer draw, and litPrepare read the modelview for every lit draw (cullDraw was 1.9 % of the CPU). MiniGL's
+matrices change only through the generated thunks of the matrix calls: gen_gltable.py's MATRIX set calls
+MglBridge_TouchMatrix() (GlMiniGL_Sync, then the bridge's matrix generation bumped); the culling's product and
+litPrepare's normal matrix are kept per generation; the install bumps it. Test: the culling reads the modelview once
+while no matrix call comes, again after one (the fake keeps no matrices: tests that set its matrices announce it, as
+a thunk does). A4000: gameplay mean ~123.5 -> ~122.0 ms.
+
 ## Later steps
 
 - The ring copies of streamed arrays (EgArraysDraw's copy loop, ~6 % of the CPU): text, sprites, immediate blocks.

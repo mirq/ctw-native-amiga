@@ -318,6 +318,7 @@ static void f_GetFloatv(GLcontext c, GLenum pname, GLfloat *out)
 {
     int i;
     (void)c;
+    if (pname == GL_MODELVIEW_MATRIX) fk.mvReads++;
     switch (pname) {
     case GL_VIEWPORT: for (i = 0; i < 4; i++) out[i] = (float)fk.viewport[i]; break;
     case GL_SCISSOR_BOX: for (i = 0; i < 4; i++) out[i] = (float)fk.scissor[i]; break;

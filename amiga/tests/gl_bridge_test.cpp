@@ -26,6 +26,9 @@ void check(bool ok, const char* what, long a = 0, long b = 0) {
 #define CHECK(c) check((c), #c)
 #define CHECK2(c, a, b) check((c), #c, (long)(a), (long)(b))
 
+// the fake keeps no matrices: a test that sets its matrices tells the bridge, as every matrix call's thunk does
+extern "C" void MglBridge_TouchMatrix(void);
+
 void fresh() {
     fk_install();
     GlMiniGL_Install();
@@ -965,7 +968,7 @@ void testCpuLighting() {
     litSetup(true);
     const float rotY90[16] = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1};   // (0,0,1) -> (1,0,0)
     const float pos[4] = {0, 0, 1, 0};
-    std::memcpy(fk.mv, rotY90, sizeof fk.mv);
+    std::memcpy(fk.mv, rotY90, sizeof fk.mv); MglBridge_TouchMatrix();
     glLightfv(GL_LIGHT0, GL_POSITION, pos);   // L = (1,0,0) in eye space
     static const float nz[3] = {0, 0, 1};
     glEnableClientState(GL_VERTEX_ARRAY);
@@ -976,7 +979,7 @@ void testCpuLighting() {
     d = lastDraw();
     CHECK(d && near(d->f[2], 0.7f));
     const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    std::memcpy(fk.mv, identity, sizeof fk.mv);
+    std::memcpy(fk.mv, identity, sizeof fk.mv); MglBridge_TouchMatrix();
     glDrawArrays(GL_POINTS, 0, 1);   // now (0,0,1) . (1,0,0) = 0: ambient only
     d = lastDraw();
     CHECK(d && near(d->f[2], 0.2f));
@@ -1073,11 +1076,11 @@ void testCulling() {
 
     // the modelview moves the outside range into view
     const float shift[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -3.5f, 0, 0, 1};
-    std::memcpy(fk.mv, shift, sizeof fk.mv);
+    std::memcpy(fk.mv, shift, sizeof fk.mv); MglBridge_TouchMatrix();
     glDrawArrays(GL_TRIANGLES, 12, 12);
     CHECK(drawsLogged() == before + 3);
     const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    std::memcpy(fk.mv, identity, sizeof fk.mv);
+    std::memcpy(fk.mv, identity, sizeof fk.mv); MglBridge_TouchMatrix();
 
     // new data in the buffer: the kept boxes are dropped and measured again
     float moved[sizeof v / sizeof v[0]];
@@ -1114,22 +1117,31 @@ void testCulling() {
 
     // perspective: a range behind the eye (clip w < 0) is dropped, one in front is drawn
     const float persp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.02f, -1, 0, 0, -0.2f, 0};   // near 0.1, far 10
-    std::memcpy(fk.pr, persp, sizeof fk.pr);
+    std::memcpy(fk.pr, persp, sizeof fk.pr); MglBridge_TouchMatrix();
     const float back[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1};    // object 5 units behind the eye
     const float front[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1};  // 5 units in front
-    std::memcpy(fk.mv, back, sizeof fk.mv);
+    std::memcpy(fk.mv, back, sizeof fk.mv); MglBridge_TouchMatrix();
     glDrawArrays(GL_TRIANGLES, 0, 12);
     CHECK(drawsLogged() == before + 7);
-    std::memcpy(fk.mv, front, sizeof fk.mv);
+    std::memcpy(fk.mv, front, sizeof fk.mv); MglBridge_TouchMatrix();
     glDrawArrays(GL_TRIANGLES, 0, 12);
     CHECK(drawsLogged() == before + 8);
+    // the matrices unchanged since: the culling's product is kept, not read again (features/minigl-rework step 5)
+    const int reads = fk.mvReads;
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    CHECK(drawsLogged() == before + 9);
+    CHECK2(fk.mvReads == reads, fk.mvReads, reads);
+    std::memcpy(fk.mv, back, sizeof fk.mv); MglBridge_TouchMatrix();
+    glDrawArrays(GL_TRIANGLES, 0, 12);   // a matrix call since: read again, and behind the eye now
+    CHECK(drawsLogged() == before + 9);
+    CHECK2(fk.mvReads == reads + 1, fk.mvReads, reads);
     const float id16[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    std::memcpy(fk.mv, id16, sizeof fk.mv);
-    std::memcpy(fk.pr, id16, sizeof fk.pr);
+    std::memcpy(fk.mv, id16, sizeof fk.mv); MglBridge_TouchMatrix();
+    std::memcpy(fk.pr, id16, sizeof fk.pr); MglBridge_TouchMatrix();
 
     // ranges under 12 vertices are never tested
     glDrawArrays(GL_TRIANGLES, 12, 3);
-    CHECK(drawsLogged() == before + 9);
+    CHECK(drawsLogged() == before + 10);
     CHECK(fk_errors == 0);
     GlMiniGL_SetCulling(false);
 }
@@ -1430,7 +1442,7 @@ void testLitCache() {
     glNormalPointer(GL_FLOAT, 24, (void*)12);
     const float dif[4] = {0.6f, 0.6f, 0.6f, 1}, amb[4] = {0.1f, 0.1f, 0.1f, 1}, sun[4] = {0, 0, 1, 0};
     // the fake has no matrix stack: its modelview is set directly (what MiniGL answers to GL_MODELVIEW_MATRIX)
-    auto setMv = [](const float* m) { std::memcpy(fk.mv, m, sizeof fk.mv); };
+    auto setMv = [](const float* m) { std::memcpy(fk.mv, m, sizeof fk.mv); MglBridge_TouchMatrix(); };
     static const float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     static const float roty90[16] = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1};   // about y, column-major
     static const float scaley[16] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
