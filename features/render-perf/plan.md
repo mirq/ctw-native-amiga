@@ -240,6 +240,16 @@ after the callers' loops, before a glBegin fallback and before a buffer is built
 matrix of its own. A4000: props 27.5 -> 23.5 ms a frame; props and cars drawn as before (screenshot). Code review: no
 blockers or majors; gpuFor puts the arrays away before it builds a buffer.
 
+## Step 13: glColor*ub without divisions; bytes kept for batched vertices
+
+Text and sprites send glColor4ub per vertex: the bridge divided each byte by 255 (four FPU divisions a call) and
+the batch turned the floats back into bytes for every vertex. A table of i / 255.0f (filled at run time with the
+same expression, so the same FPU rounding) replaces the divisions, and while the current colour came from bytes an
+unlit batched vertex takes them as they are (toByteF(i / 255.0f) == i). The same colours and the same vertex bytes
+(gl_bridge_test). A4000: mission HUD (objective, help box) 16.6 -> 14.7 ms a frame, ~30 -> ~27 ms under cutscene
+subtitles. Tried and reverted (no effect): MiniGL light and material calls not bumping the state serial while its
+lighting is off (full captures 43.5 % -> 41.6 % of draws, no change in time).
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

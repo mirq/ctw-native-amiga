@@ -95,6 +95,8 @@ enum Known : uint32_t {
 struct State {
     uint32_t known = 0;
     float color[4] = {1, 1, 1, 1};
+    unsigned char argb[4] = {255, 255, 255, 255};   // the colour as bytes (IVtx order) while argbOk: glColor*ub set it
+    bool argbOk = true;
     float tc[2] = {0, 0};
     float normal[3] = {0, 0, 1};
     GLenum matrixMode = GL_MODELVIEW;
@@ -117,6 +119,16 @@ struct State {
     bool maskOff = false;    // glColorMask(all FALSE) in force: emulated with blending
 };
 State g;
+// i / 255.0f for every byte, worked out as glColor*ub did per call (the same FPU rounding: filled at run time)
+const float* ubToFloat() {
+    static float k[256];
+    static bool done = false;
+    if (!done) {
+        for (int i = 0; i < 256; ++i) k[i] = (unsigned char)i / 255.0f;
+        done = true;
+    }
+    return k;
+}
 
 // Capabilities the attribute stack saves, each with the attribute groups (besides GL_ENABLE_BIT) that own it.
 struct CapDef { GLenum cap; uint32_t groups; };
@@ -263,22 +275,33 @@ GLboolean GLAD_API_PTR w_IsEnabled(GLenum cap) { return capEnabled(cap) ? GL_TRU
 extern bool g_imBatch;
 void GLAD_API_PTR w_Color3f(GLfloat a, GLfloat b, GLfloat c) {
     g.color[0] = a; g.color[1] = b; g.color[2] = c; g.color[3] = 1;
+    g.argbOk = false;
     if (!g_imBatch && !g_pending) r.Color3f(a, b, c);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4f(GLfloat a, GLfloat b, GLfloat c, GLfloat d) {
     g.color[0] = a; g.color[1] = b; g.color[2] = c; g.color[3] = d;
+    g.argbOk = false;
     if (!g_imBatch && !g_pending) r.Color4f(a, b, c, d);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color3ub(GLubyte a, GLubyte b, GLubyte c) {
-    g.color[0] = a / 255.0f; g.color[1] = b / 255.0f; g.color[2] = c / 255.0f; g.color[3] = 1;
+    const float* k = ubToFloat();
+    g.color[0] = k[a]; g.color[1] = k[b]; g.color[2] = k[c]; g.color[3] = 1;
+    g.argb[0] = 255; g.argb[1] = a; g.argb[2] = b; g.argb[3] = c;
+    g.argbOk = true;
     if (!g_imBatch && !g_pending) r.Color3ub(a, b, c);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4ub(GLubyte a, GLubyte b, GLubyte c, GLubyte d) {
-    g.color[0] = a / 255.0f; g.color[1] = b / 255.0f; g.color[2] = c / 255.0f; g.color[3] = d / 255.0f;
+    const float* k = ubToFloat();
+    g.color[0] = k[a]; g.color[1] = k[b]; g.color[2] = k[c]; g.color[3] = k[d];
+    g.argb[0] = d; g.argb[1] = a; g.argb[2] = b; g.argb[3] = c;
+    g.argbOk = true;
     if (!g_imBatch && !g_pending) r.Color4ub(a, b, c, d);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_Color4ubv(const GLubyte* v) {
-    g.color[0] = v[0] / 255.0f; g.color[1] = v[1] / 255.0f; g.color[2] = v[2] / 255.0f; g.color[3] = v[3] / 255.0f;
+    const float* k = ubToFloat();
+    g.color[0] = k[v[0]]; g.color[1] = k[v[1]]; g.color[2] = k[v[2]]; g.color[3] = k[v[3]];
+    g.argb[0] = v[3]; g.argb[1] = v[0]; g.argb[2] = v[1]; g.argb[3] = v[2];
+    g.argbOk = true;
     if (!g_imBatch && !g_pending) r.Color4ubv(v);   // batched: sent once at glEnd
 }
 void GLAD_API_PTR w_TexCoord2f(GLfloat s, GLfloat t) {
@@ -390,6 +413,10 @@ inline void imAdd(float x, float y, float z) {
             litVertex(g.normal, g.color, c);
             col = c;
             ++g_imLitVerts;
+        }
+        if (!g_im.lit && g.argbOk) {   // (bytes as glColor*ub gave them: what toByteF(i / 255.0f) gives back)
+            g_imBuf.push_back(IVtx{{x, y, z}, {g.argb[0], g.argb[1], g.argb[2], g.argb[3]}, {g.tc[0], g.tc[1]}});
+            return;
         }
         g_imBuf.push_back(IVtx{{x, y, z}, {toByteF(col[3]), toByteF(col[0]), toByteF(col[1]), toByteF(col[2])},
                                {g.tc[0], g.tc[1]}});
@@ -2012,6 +2039,7 @@ void seedState() {
     r.GetFloatv(GL_SCISSOR_BOX, f);
     for (int i = 0; i < 4; ++i) g.scissor[i] = (GLint)f[i];
     r.GetFloatv(GL_CURRENT_COLOR, g.color);
+    g.argbOk = false;
     r.GetFloatv(GL_CURRENT_NORMAL, g.normal);
     r.GetFloatv(GL_COLOR_CLEAR_VALUE, g.clearColor);
     r.GetFloatv(GL_ALPHA_TEST_REF, f);
