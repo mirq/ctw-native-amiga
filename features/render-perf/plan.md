@@ -250,6 +250,12 @@ unlit batched vertex takes them as they are (toByteF(i / 255.0f) == i). The same
 subtitles. Tried and reverted (no effect): MiniGL light and material calls not bumping the state serial while its
 lighting is off (full captures 43.5 % -> 41.6 % of draws, no change in time).
 
+## Step 14: the radar's circle from a table
+
+disc() and meterArc() worked out sin and cos of i * 2 pi / 64 every frame: ~520 libm calls (the 68060 has no FPU
+sine). A table filled once with the same expressions gives the same floats. PC screenshots identical. A4000: gameplay
+HUD (radar, meters) 14.2 -> 12.3 ms a frame.
+
 ## Rules
 
 - PC behaviour and images unchanged; Amiga paths gated. No per-frame heap allocation.

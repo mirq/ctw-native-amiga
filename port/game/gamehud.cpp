@@ -19,22 +19,33 @@
 
 namespace {
 constexpr float pi = 3.14159265358979323846f;
+// sin and cos of i * 2 pi / 64, i = 0..64, worked out once as the loops below did every frame (the 68060 has no
+// FPU sine: ~520 libm calls a frame for the radar, features/render-perf)
+struct CircleTable {
+    float s[65], c[65];
+    CircleTable() {
+        for (int i = 0; i <= 64; ++i) {
+            const float a = i * (2.f * pi / 64.f);
+            s[i] = std::sin(a);
+            c[i] = std::cos(a);
+        }
+    }
+};
+const CircleTable& circle() { static const CircleTable t; return t; }
 void disc(float x, float y, float r) {
+    const CircleTable& t = circle();
     glBegin(GL_TRIANGLE_FAN);
     glVertex2f(x, y);
-    for (int i = 0; i <= 64; ++i) {
-        const float a = i * (2.f * pi / 64.f);
-        glVertex2f(x + std::sin(a) * r, y + std::cos(a) * r);
-    }
+    for (int i = 0; i <= 64; ++i) glVertex2f(x + t.s[i] * r, y + t.c[i] * r);
     glEnd();
 }
 void meterArc(float x, float y, float inner, float outer, int value, float side) {
     // RenderRadar mirrors its health fan for armour; both fill from twelve towards six.
     const int steps = (std::clamp(value, 0, 127) * 0x20420) >> 19;
+    const CircleTable& t = circle();
     glBegin(GL_TRIANGLE_STRIP);
-    for (int i = 0; i <= steps; ++i) {
-        const float a = i * (2.f * pi / 64.f);
-        const float s = std::sin(a), c = std::cos(a);
+    for (int i = 0; i <= steps; ++i) {   // (steps <= 127 * 0x20420 >> 19 = 31)
+        const float s = t.s[i], c = t.c[i];
         glVertex2f(x + side * s * inner, y - c * inner);
         glVertex2f(x + side * s * outer, y - c * outer);
     }
