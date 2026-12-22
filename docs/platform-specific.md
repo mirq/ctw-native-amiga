@@ -179,3 +179,21 @@ fake in amiga/tests/gl_bridge_fake.c enforces them in `make test`.
   every texture whose pixel size the game reads keeps its size (gGameDir entries 7, 9, 10, 12, 13, 22, 23, 26).
 - **game.pak addressing:** u16 page offsets, 4 segments: at most 1 GiB, a resource under 65536 pages. A 0xFFFF entry
   makes the previous id unreadable (pak.cpp sizeBytes), so absent ids are written as zero-size resources.
+
+## WarpOS (amiga/warpos, amiga/Makefile.warpos): ppc-amigaos-gcc 11.5 + MOS2WOS SDK
+Found on the PC (qemu-ppc under tools/wosrun) unless a line says otherwise.
+- **`-maix-struct-return`.** The SDK's libraries return small structs through a hidden pointer (seen in the code of
+  libstdc++'s `_M_need_rehash` and newlib's `div`), whatever their `.gnu.attributes` say.
+- **`-ffp-contract=off`.** gcc's default fuses `a*b+c`: another rounding than the PC's, so other traces.
+- **The library calls are macros of statements** (`Lock`, `Open`, ...): a temporary in an argument, such as
+  `Lock(path(p).c_str(), ...)`, is destroyed before the call. Short strings survive it by luck. Name the string first.
+- **`size_t` is `unsigned int`** (`unsigned long` on the 68k and the PC): mangled names differ (`--wrap`, amiga_prof.cpp).
+- **newlib holes:** `%lld` prints 32 bits; `getenv` never sees ENV:; `stat`, `opendir`, `pathconf`, `getcwd` missing or
+  unusable: replaced in wos_os.cpp. `getcwd` fails on purpose, so `Data_List` takes its volume-name path as on the 68k.
+- **No thread-locals** (`-DSTBI_NO_THREAD_LOCALS`), no locks, no sound thread: one task. The mixer is fed from the frame
+  swap, `usleep` and `Pak::read`; what was played is cleared, so a long frame is silence instead of a repeat.
+- **AmigaOS headers inside `#pragma pack(2)`** (warpos/wos_amiga.h), or every structure shared with the 68k is wrong.
+- **An AmigaOS call costs 0.4 ms and more** (measured on the A4000 with OpenCMR2): the frame loop looks at the window
+  port's list itself, asks ENV:CTW_QUIT once a second, and re-reads DateStamp once a second for the clock.
+- **MiniGL's R200 stack** (OpenCMR2, on the A4000): two buffers, sync off, the display locked while drawing and across
+  `mglSwitchDisplay`. `MiniGLBase` is a DLL handle: no `lib_IdString`.

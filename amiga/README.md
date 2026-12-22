@@ -30,6 +30,20 @@ make link-check           # links the port with only the platform layer; build/u
 Porter's Teletext interface font (off by default: it is licensed to Kryoto and not covered by the project's licence,
 see `THIRD_PARTY.md`; without it the interface uses the game's own font).
 
+### WarpOS (PowerPC card, Radeon 9200)
+
+```sh
+make -f Makefile.warpos -j8 all              # build-warpos/: GTACTW-WOS, GTACTW-headless, the tests' runner
+make -f Makefile.warpos test QEMU=qemu-ppc-static    # the unit tests as WarpOS executables, on the PC
+make HOST=1 headless && make -f Makefile.warpos trace QEMU=qemu-ppc-static   # game logic against the PC build
+make -f Makefile.warpos dist                 # build-warpos/dist/ for the machine (WARPOS-TEST.md)
+```
+
+Needs ppc-amigaos-gcc 11.5 (`WOS_TOOLCHAIN_BIN`), the MOS2WOS SDK (`MOS2WOS_ROOT`), the PPC MiniGL tree
+(`MINIGL=~/amiga/R200_MiniGL_PPC`) and, for the tests, user-mode QEMU: `tools/wosrun` loads the executable and stands in
+for powerpc.library, exec, dos and ahi.device. Platform code is in `warpos/`, the plan in `features/warpos-port/`.
+Not run on the Amiga yet.
+
 ## How the build differs from the PC one
 
 - **`int32_t` is `int`.** On m68k-amigaos it is `long`; the port mixes it with `int` in `std::min`, `max` and

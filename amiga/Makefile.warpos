@@ -1,0 +1,237 @@
+# CTW-Native for WarpOS: the PowerPC card of a classic Amiga, over the R200 (Radeon 9200) PPC MiniGL.
+# See amiga/README.md ("WarpOS"). Run from amiga/ after `./fetch-deps.sh`:
+#
+#   make -f Makefile.warpos             GTACTW-WOS, GTACTW-headless and wostest, in build-warpos/
+#   make -f Makefile.warpos test        the unit tests as WarpOS executables, run on this PC (tools/wosrun, QEMU)
+#   make -f Makefile.warpos dist        build-warpos/dist/: what goes to the Amiga (needs MiniGL's stack built)
+#
+# ppc-amigaos-gcc with the MOS2WOS SDK compiles; the link is relocatable (ld -r), checked for what WarpOS can load
+# (warpos/check_contract.sh) and turned into a hunk executable by tools/elf2warpos.
+
+WOS_TOOLCHAIN_BIN ?= /opt/ppc-amigaos/bin
+MOS2WOS_ROOT      ?= $(HOME)/amiga/toolchains/mos2wos/gg
+MINIGL            ?= $(HOME)/amiga/R200_MiniGL_PPC
+QEMU              ?= qemu-ppc-static
+PYTHON            ?= python3
+
+PREFIX := $(WOS_TOOLCHAIN_BIN)/ppc-amigaos-
+CXX    := $(PREFIX)g++
+CC     := $(PREFIX)gcc
+LD     := $(PREFIX)ld
+AR     := $(PREFIX)ar
+OBJCOPY := $(PREFIX)objcopy
+SDK    := $(MOS2WOS_ROOT)/ppc-warpos
+
+PORT  := ../port
+DEPS  := deps
+BUILD := build-warpos
+OPT   ?= -O2
+STACK ?= 2097152
+
+# 603e code runs on every WarpOS board; scheduled for the 7410.
+# -ffp-contract=off: the compiler's default fuses a*b+c into one rounding, which the PC and 68k builds do not do.
+# -maix-struct-return: small structs come back in memory, as the SDK's libraries were built (seen in their code:
+# _M_need_rehash, div). libstdc++.a's attribute sections claim the opposite, so the copy linked here drops them.
+# Only four relocation types can be converted: no PIC, jump tables, small data or unwind tables. No exceptions.
+# int32_t is long in this SDK too; the port wants int (Makefile, INT32).
+ARCH := -mcpu=603e -mtune=7400 -mcall-sysv -maix-struct-return -mbig-endian -mmultiple -ffp-contract=off \
+        -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-jump-tables \
+        -fsigned-char -fno-common -msdata=none -G0
+SYS  := -nostdinc -U__AMIGAOS4__ -U__AMIGAOS4 -UAMIGAOS4 -U__amigaos4__ -U__amigaos4 -Uamigaos4 -U__NEWLIB__ -Uamiga \
+        -Uamigaos -D__PPC__ -DWARPUP -DNEWLIB -D__WARPOS__
+SYSC   := -isystem $(SDK)/newlib/include -isystem $(SDK)/os-includeppc -isystem $(SDK)/include \
+          -isystem $(SDK)/netinclude -isystem $(SDK)/gcc-include
+SYSCXX := -isystem $(BUILD)/include -isystem $(SDK)/newlib/include/c++ $(SYSC)
+INT32  := -U__INT32_TYPE__ -D__INT32_TYPE__=int -U__UINT32_TYPE__ '-D__UINT32_TYPE__=unsigned int'
+# STBI_NO_THREAD_LOCALS: one task, and the SDK's thread-locals go through powerpc.library
+DEFS   := -DNDEBUG -DCTW_SHOW_FPS=1 -DSTBI_NO_THREAD_LOCALS
+INCS   := -I$(PORT)/src -I$(PORT)/game -I$(PORT)/third_party/stb -I$(PORT)/third_party/minimp3 \
+          -I$(PORT)/third_party/glad/include -I$(DEPS)/SDL2/include -I$(DEPS)/brotli/c/include
+COMPAT := -include warpos/wos_compat.h
+CXXONLY := -fno-exceptions -fno-threadsafe-statics -fno-use-cxa-atexit
+CXXFLAGS = -std=gnu++17 $(ARCH) $(CXXONLY) $(OPT) -gdwarf-4 $(SYS) $(SYSCXX) $(COMPAT) $(INT32) $(DEFS) $(INCS) -Wall \
+           -Wno-unused-function -MMD -MP
+CFLAGS   = -std=gnu11 $(ARCH) $(OPT) -gdwarf-4 $(SYS) $(SYSC) $(COMPAT) $(INT32) $(DEFS) $(INCS) -MMD -MP
+
+# A changed flag rebuilds every object.
+STAMP := $(BUILD)/.flags
+$(shell mkdir -p $(BUILD); f="$$(printf '%s' '$(subst ','\'',$(CXXFLAGS) $(CFLAGS))')"; \
+        [ "$$(cat $(STAMP) 2>/dev/null)" = "$$f" ] || printf '%s' "$$f" > $(STAMP))
+GTHR := $(BUILD)/include/bits/gthr-default.h
+
+# ---- the port's files: the lists of the 68k Makefile
+ENGINE_SRC := $(filter-out $(PORT)/src/os/os_sdl.cpp,$(sort $(wildcard $(PORT)/src/*/*.cpp)))
+GAME_SRC   := $(filter-out $(PORT)/game/main.cpp,$(sort $(wildcard $(PORT)/game/*.cpp)))
+C_SRC      := $(PORT)/third_party/glad/src/gl.c $(sort $(wildcard $(DEPS)/brotli/c/common/*.c $(DEPS)/brotli/c/dec/*.c))
+obj = $(patsubst $(PORT)/%,$(BUILD)/port/%.o,$(patsubst $(DEPS)/%,$(BUILD)/deps/%.o,$(1)))
+loc = $(patsubst %,$(BUILD)/amiga/%.o,$(1))
+MAIN_OBJ     := $(call obj,$(PORT)/game/main.cpp)
+PLATFORM_OBJ := $(call loc,src/amiga_os.cpp src/host_input.cpp src/amiga_sdl.cpp)
+HEADLESS_OBJ := $(call loc,src/host_headless.cpp src/gl_null_state.cpp) $(BUILD)/generated/gl_null.o
+# under every WarpOS program: the C library's holes, the C++ runtime, the allocator, the read buffer
+RUNTIME_OBJ  := $(call loc,warpos/wos_os.cpp warpos/wos_runtime.cpp src/amiga_stdio.cpp src/amiga_malloc.c)
+GLBRIDGE_OBJ := $(call loc,src/gl_minigl_emul.cpp) $(BUILD)/generated/gl_minigl_install.o \
+                $(BUILD)/generated/gl_minigl_thunks.o $(BUILD)/generated/gl_null.o
+REAL_OBJ     := $(call loc,src/host_amiga.cpp src/amiga_keys.cpp warpos/wos_audio.cpp) $(GLBRIDGE_OBJ)
+PROF_OBJ     := $(call loc,src/amiga_prof.cpp)
+PORT_LIBS    := $(BUILD)/libctw_gameplay.a $(BUILD)/libctw_engine.a
+
+PROF_LD := $(foreach f,_ZN13WorldRenderer6streamEffi _ZNK3Pak4readEjRSt6vectorIhSaIhEE \
+           _ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLj7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh,--wrap=$(f))
+LDWRAP := --wrap=main --wrap=fopen --wrap=__cxa_throw
+# startupwos.o first (_start at the start of .text), end.o last
+START  := $(SDK)/lib/startupwos.o
+LIBSTDCXX := $(BUILD)/libstdc++_ungrouped.a
+SYSLIBS := -L$(SDK)/newlib/lib -L$(SDK)/lib --start-group -lamigawos -lgccwos -lm -lglosswos -lcwos -lglosswos -lgccwos \
+           --end-group $(SDK)/lib/end.o
+# $(call wos-link,extra ld options): objects and archives in $^, the program in $@
+wos-link = $(LD) -r -EB -d -x -T warpos/warpos-etrel.ld -o $@.debug.elf $(LDWRAP) $(1) $(START) \
+             $(filter-out $(PORT_LIBS) $(LIBSTDCXX),$(filter %.o %.a,$^)) --start-group $(filter $(PORT_LIBS),$^) --end-group \
+             $(LIBSTDCXX) $(SYSLIBS) && \
+           $(OBJCOPY) --strip-debug $@.debug.elf $@.warpelf && \
+           sh warpos/check_contract.sh $(PREFIX) $@.warpelf && \
+           $(PYTHON) tools/elf2warpos/elf2warpos.py --stack $(STACK) $@.warpelf $@
+
+.PHONY: all test trace dist clean FORCE
+.DELETE_ON_ERROR:
+.SECONDARY:
+all: $(BUILD)/GTACTW-WOS $(BUILD)/GTACTW-headless $(BUILD)/tests/wostest $(BUILD)/wosrun
+
+LINKDEPS := $(LIBSTDCXX) warpos/warpos-etrel.ld warpos/check_contract.sh tools/elf2warpos/elf2warpos.py
+
+# ---- the game
+$(BUILD)/GTACTW-WOS: $(MAIN_OBJ) $(PLATFORM_OBJ) $(RUNTIME_OBJ) $(PROF_OBJ) $(REAL_OBJ) $(MINIGL)/lib/libminigl.a \
+                     $(PORT_LIBS) $(LINKDEPS)
+	@echo "  LD  $@"
+	@$(call wos-link,$(PROF_LD))
+# headless: no screen, input or sound; the logic and the CPU side of drawing (tools/compare_trace.sh)
+$(BUILD)/GTACTW-headless: $(MAIN_OBJ) $(PLATFORM_OBJ) $(RUNTIME_OBJ) $(PROF_OBJ) $(HEADLESS_OBJ) $(PORT_LIBS) $(LINKDEPS)
+	@echo "  LD  $@"
+	@$(call wos-link,$(PROF_LD))
+
+# ---- compiling. C++ objects lose their COMDAT groups, or ld -r keeps a section for each inline function.
+$(GTHR): $(SDK)/newlib/include/c++/bits/gthr-default.h
+	@mkdir -p $(@D)
+	sed -e 's/{ {{ 0 }}, 0 }/{ {{ 0 }} }/' -e '/^[[:space:]]*int incond;/d' $< > $@
+$(LIBSTDCXX): $(SDK)/lib/libstdc++.a Makefile.warpos
+	@mkdir -p $(@D)
+	$(OBJCOPY) -R .group -R .gnu.attributes $< $@ 2>/dev/null
+cxx = @mkdir -p $(@D); echo "  CXX $<"; $(CXX) $(CXXFLAGS) $(1) -c $< -o $@ && $(OBJCOPY) -R .group $@
+cc  = @mkdir -p $(@D); echo "  CC  $<"; $(CC) $(CFLAGS) $(1) -c $< -o $@
+
+# The model overrides throw and catch; only mods reach them (plugins.cpp) and the Amiga loads none. The tables are
+# dropped at the link: a throw there ends the program (warpos/wos_runtime.cpp).
+$(BUILD)/port/src/gfx/character.cpp.o: CXXONLY := -fexceptions -fno-threadsafe-statics -fno-use-cxa-atexit
+$(BUILD)/port/%.cpp.o: $(PORT)/%.cpp $(STAMP) $(GTHR)
+	$(call cxx)
+$(BUILD)/port/%.c.o: $(PORT)/%.c $(STAMP)
+	$(call cc)
+$(BUILD)/deps/%.c.o: $(DEPS)/%.c $(STAMP)
+	$(call cc)
+$(BUILD)/amiga/%.cpp.o: %.cpp $(STAMP) $(GTHR)
+	$(call cxx,-Isrc -Iwarpos -I$(MINIGL)/include)
+$(BUILD)/amiga/%.c.o: %.c $(STAMP)
+	$(call cc,-fno-builtin -Wall)
+
+$(BUILD)/libctw_engine.a: $(call obj,$(ENGINE_SRC)) $(call obj,$(C_SRC))
+	@rm -f $@; $(AR) rcs $@ $^
+$(BUILD)/libctw_gameplay.a: $(call obj,$(GAME_SRC)) $(BUILD)/generated/uifonts.o
+	@rm -f $@; $(AR) rcs $@ $^
+
+# ---- generated sources, as in the 68k Makefile
+$(BUILD)/generated/uifonts.cpp: tools/gen_uifonts.py FORCE
+	@$(PYTHON) tools/gen_uifonts.py $@
+$(BUILD)/generated/gl_null.cpp: tools/gen_gltable.py FORCE
+	@$(PYTHON) tools/gen_gltable.py $@
+GL_SCAN := $(PORT)/third_party/glad/include/glad/gl.h $(ENGINE_SRC) $(GAME_SRC) $(wildcard $(PORT)/src/*/*.h $(PORT)/game/*.h)
+$(BUILD)/generated/gl_minigl_thunks.c $(BUILD)/generated/gl_minigl_install.cpp &: tools/gen_gltable.py \
+        $(MINIGL)/include/libraries/minigl_dispatch.h $(GL_SCAN)
+	@mkdir -p $(@D)
+	$(PYTHON) tools/gen_gltable.py --minigl $(MINIGL)/include/libraries/minigl_dispatch.h \
+	    $(BUILD)/generated/gl_minigl_thunks.c $(BUILD)/generated/gl_minigl_install.cpp
+$(BUILD)/generated/%.o: $(BUILD)/generated/%.cpp $(STAMP) $(GTHR)
+	$(call cxx,-Isrc)
+# MiniGL's headers only (no glad, no INT32 override, no port includes)
+$(BUILD)/generated/gl_minigl_thunks.o: $(BUILD)/generated/gl_minigl_thunks.c $(STAMP)
+	$(CC) -std=gnu11 $(ARCH) $(OPT) $(SYS) $(SYSC) $(DEFS) -I$(MINIGL)/include -Wall -c $< -o $@
+
+# ---- wosrun: the WarpOS stand-in for this PC (freestanding PowerPC Linux)
+$(BUILD)/wosrun: tools/wosrun/wosrun.c
+	@mkdir -p $(@D)
+	$(CC) -O2 -mcpu=603e -mcall-sysv -msdata=none -G0 -ffreestanding -fno-builtin -fno-jump-tables -fno-pic \
+	    -fno-stack-protector -fno-common -Wall -c $< -o $@.o
+	$(LD) -EB -static -z max-page-size=0x1000 -Ttext 0x20000000 -e _start $@.o -o $@
+
+# ---- tests
+TESTS := wostest mulhigh64 le datalist savegame_le garages_le amiga_keys gl_bridge fps_label gamefs_index amiga_malloc wos_audio
+$(BUILD)/tests/%: $(BUILD)/amiga/tests/%_test.cpp.o $(PLATFORM_OBJ) $(RUNTIME_OBJ) $(HEADLESS_OBJ) $(PORT_LIBS) $(LINKDEPS)
+	@mkdir -p $(@D)
+	@echo "  LD  $@"
+	@$(call wos-link)
+$(BUILD)/amiga/tests/%_test.cpp.o: ../tests/%_test.cpp $(STAMP) $(GTHR)
+	$(call cxx)
+$(BUILD)/amiga/tests/%_test.cpp.o: tests/%_test.cpp $(STAMP) $(GTHR)
+	$(call cxx,-Isrc -Iwarpos -Itests -I$(MINIGL)/include $(TESTDEFS))
+$(BUILD)/tests/wostest: $(BUILD)/amiga/tests/wostest.cpp.o $(RUNTIME_OBJ) $(LINKDEPS)
+	@mkdir -p $(@D)
+	@echo "  LD  $@"
+	@$(call wos-link)
+$(BUILD)/tests/gl_bridge_fake.o: tests/gl_bridge_fake.c tests/gl_bridge_fake.h $(STAMP)
+	@mkdir -p $(@D)
+	$(CC) -std=gnu11 $(ARCH) $(OPT) $(SYS) $(SYSC) $(DEFS) -I$(MINIGL)/include -Itests -Wall -c $< -o $@
+$(BUILD)/tests/gl_bridge: $(BUILD)/amiga/tests/gl_bridge_test.cpp.o $(BUILD)/tests/gl_bridge_fake.o $(GLBRIDGE_OBJ) \
+                          $(RUNTIME_OBJ) $(BUILD)/libctw_engine.a $(LINKDEPS)
+	@echo "  LD  $@"
+	@$(call wos-link)
+$(BUILD)/tests/amiga_keys: $(BUILD)/amiga/tests/amiga_keys_test.cpp.o $(call loc,src/amiga_keys.cpp) $(RUNTIME_OBJ) $(LINKDEPS)
+	@mkdir -p $(@D)
+	@echo "  LD  $@"
+	@$(call wos-link)
+$(BUILD)/tests/amiga_malloc.c.o: src/amiga_malloc.c $(STAMP)
+	@mkdir -p $(@D)
+	$(call cc,-fno-builtin -Wall -DAMIGA_MALLOC_CHECK)
+$(BUILD)/tests/amiga_malloc: $(BUILD)/amiga/tests/amiga_malloc_test.cpp.o $(BUILD)/tests/amiga_malloc.c.o \
+                             $(filter-out %/amiga_malloc.c.o,$(RUNTIME_OBJ)) $(LINKDEPS)
+	@echo "  LD  $@"
+	@$(call wos-link)
+
+$(BUILD)/tests/wos_audio: $(BUILD)/amiga/tests/wos_audio_test.cpp.o $(call loc,warpos/wos_audio.cpp) $(call loc,src/amiga_sdl.cpp) \
+                          $(RUNTIME_OBJ) $(LINKDEPS)
+	@echo "  LD  $@"
+	@$(call wos-link)
+
+RUNDIR := $(BUILD)/tests/run
+ARGS_wostest := a "b c"
+ARGS_datalist := ctwtest:datalist
+ARGS_gamefs_index := ctwtest:gamefs_index
+test: $(addprefix $(BUILD)/tests/,$(TESTS)) $(BUILD)/wosrun
+	@rm -rf $(RUNDIR) && mkdir -p $(RUNDIR)/ctwtest/datalist $(RUNDIR)/ctwtest/gamefs_index
+	@$(foreach t,$(TESTS),echo "$(t):"; (cd $(RUNDIR) && CTW_WOSTEST=yes WOSRUN_AHIOUT=heard.raw $(QEMU) ../../wosrun ../$(t) $(ARGS_$(t))) \
+	    || { echo "$(t): FAILED"; exit 1; };)
+
+# ---- the game logic against the PC build (build it first: make HOST=1), with the setup tool's data
+TRACES := walk drive fire night newgame
+ARGS_walk    := --frames 600 --walk 0 1
+ARGS_drive   := --frames 600 --car -999 -1588 0 --enter 5 --drive 1 0.3
+ARGS_fire    := --frames 300 --weapon 2,3 --fire 20
+ARGS_night   := --frames 300 --hour 22 --wanted 3
+ARGS_newgame := --frames 300 --newgame
+trace: $(BUILD)/GTACTW-headless $(BUILD)/wosrun | $(filter test,$(MAKECMDGOALS))   # (wos_audio is in real time)
+	@$(foreach t,$(TRACES),WOS=1 QEMU=$(QEMU) OUT=$(CURDIR)/$(BUILD)/trace tools/compare_trace.sh $(t) $(ARGS_$(t)) || exit 1;)
+
+# ---- what goes to the Amiga (WARPOS-TEST.md). MiniGL's files are the ones its repository keeps.
+$(BUILD)/dist/minigl_ppc.dll: $(MINIGL)/bin/minigl_ppc_r200.warpelf tools/elf2warpos/elf2warpos.py
+	@mkdir -p $(@D)
+	$(PYTHON) tools/elf2warpos/elf2warpos.py --stack 65536 $< $@
+dist: $(BUILD)/GTACTW-WOS $(BUILD)/GTACTW-headless $(BUILD)/tests/wostest $(BUILD)/dist/minigl_ppc.dll
+	cp $(BUILD)/GTACTW-WOS $(BUILD)/tests/wostest warpos/CTW-WOS WARPOS-TEST.md $(BUILD)/dist/
+	cp $(BUILD)/GTACTW-headless $(BUILD)/dist/CTW-headlessWOS
+	cp $(MINIGL)/bin/minigl_ppc_host $(BUILD)/dist/
+	cp $(MINIGL)/classic_68k/bin/minigl.library $(BUILD)/dist/minigl.library
+
+clean:
+	rm -rf $(BUILD)
+
+FORCE:
+
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)

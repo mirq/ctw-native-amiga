@@ -13,6 +13,11 @@
 // IDCMP_CLOSEWINDOW (window) only; we OR in what we need. Fullscreen the window is borderless and traps the right
 // button (WFLG_RMBTRAP), so MENUDOWN/UP arrive as mouse buttons.
 //
+// WarpOS (__WARPOS__, features/warpos-port): the same host on the PowerPC over MiniGL's PPC stack. An AmigaOS call costs
+// 0.4 ms or more there, so a frame makes none it does not need. MiniGL is a DLL with no version string: none of the
+// Evergreen paths. Two buffers, sync off and the display locked across the swap: with sync on (vertical-blank flips)
+// that stack fails the swap once a flip is still pending (OpenCMR2, measured on the A4000).
+//
 // Not ported: joystick / CD32 pad (lowlevel.library ReadJoyPort -> HostInput_SetPad). TODO, a second step.
 #include "gfx/modelgpu.h"
 #include "world/worldrenderer.h"
@@ -22,6 +27,11 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#ifdef __WARPOS__
+#include "wos_amiga.h"   // the same headers with the 68k's structure layout
+#include "wos_audio.h"
+#include "wos_os.h"
+#else
 #include <exec/types.h>
 #include <dos/dos.h>
 #include <exec/memory.h>
@@ -33,6 +43,7 @@
 #include <proto/exec.h>
 #include <proto/intuition.h>
 #include <proto/keymap.h>
+#endif
 // minigl_dispatch.h declares atexit() with C++ linkage and the wrong calling convention (for glutInit's handler,
 // which we never use): rename it for the header.
 #define atexit mgl_unused_atexit
@@ -74,6 +85,11 @@ double AudioAhi_TakeCallbackSeconds();   // audio_ahi.cpp: the game's mixer: clo
 struct IntuitionBase* IntuitionBase = nullptr;
 struct Library* KeymapBase = nullptr;
 
+#ifdef __WARPOS__
+static const bool kWarpOS = true;
+#else
+static const bool kWarpOS = false;
+#endif
 static bool g_open = false;          // MiniGLOpen succeeded
 static bool g_context = false;       // mglCreateContext succeeded
 static bool g_fullscreen = true;
@@ -216,6 +232,15 @@ static void handleMessage(struct IntuiMessage* msg, float* dx, float* dy) {
 }
 
 // ---------------------------------------------------------------- Host_*
+#ifdef __WARPOS__
+static void lockDisplay() {
+    static bool said = false;
+    if (mglLockDisplay() || said) return;
+    said = true;
+    fprintf(stderr, "mglLockDisplay failed: nothing more will be shown\n");
+}
+#endif
+
 bool Host_Init(const char* title, int w, int h) {
     (void)w;
     (void)h;   // the game asks for the PC's 1280x720; the Amiga picks its own (CTW_SCREEN)
@@ -227,7 +252,11 @@ bool Host_Init(const char* title, int w, int h) {
         return false;
     }
     if (!MiniGLOpen()) {
+#ifdef __WARPOS__
+        fprintf(stderr, "Host_Init: cannot open minigl_ppc.dll (it and minigl_ppc_host belong next to the program)\n");
+#else
         fprintf(stderr, "Host_Init: cannot open minigl68k.library (ABI 5, PROGDIR:Libs/ or LIBS:)\n");
+#endif
         Host_Shutdown();
         return false;
     }
@@ -242,7 +271,7 @@ bool Host_Init(const char* title, int w, int h) {
     }
     mglChooseWindowMode(g_fullscreen ? GL_FALSE : GL_TRUE);
     mglChoosePixelDepth(g_fullscreen ? 16 : 32);
-    mglChooseNumberOfBuffers(g_fullscreen ? 3 : 2);
+    mglChooseNumberOfBuffers(g_fullscreen && !kWarpOS ? 3 : 2);
     if (!mglCreateContext(0, 0, cw, ch)) {
         fprintf(stderr, "Host_Init: mglCreateContext(%dx%d, %s) failed (no P96 mode of that size/depth?)\n", cw, ch,
                 g_fullscreen ? "fullscreen 16-bit" : "window 32-bit");
@@ -250,11 +279,21 @@ bool Host_Init(const char* title, int w, int h) {
         return false;
     }
     g_context = true;
-    g_vsync = !g_fullscreen;
+    g_vsync = !g_fullscreen && !kWarpOS;
     mglEnableSync(g_vsync ? GL_TRUE : GL_FALSE);
+#ifdef __WARPOS__
+    static bool closesAtExit = false;   // exit() from anywhere (out of memory, a throw) must not leave the card in use
+    if (!closesAtExit) closesAtExit = atexit(Host_Shutdown) == 0;
+    mglLockMode(MGL_LOCK_SMART);
+    lockDisplay();
+#endif
     GlMiniGL_Install();
     {   // The Evergreen library refuses lit draws (features/cpu-lighting): the bridge lights. CTW_CPULIGHT=1/0 forces it.
+#ifdef __WARPOS__
+        const char* id = nullptr;   // MiniGLBase is a DLL's handle
+#else
         const char* id = MiniGLBase ? (const char*)((struct Library*)MiniGLBase)->lib_IdString : nullptr;
+#endif
         bool cpu = id && strstr(id, "Evergreen");
         if (const char* e = envOrNull("CTW_CPULIGHT")) cpu = strcmp(e, "0") != 0;
         GlMiniGL_SetCpuLighting(cpu);
@@ -270,7 +309,8 @@ bool Host_Init(const char* title, int w, int h) {
         Model_SetResident(resident);
         // lit array draws lit in the vertex shader when the library offers it. CTW_GPULIGHT=0: on the CPU.
         if (const char* e = envOrNull("CTW_GPULIGHT")) GlMiniGL_SetGpuLighting(strcmp(e, "0") != 0);
-        printf("Host_Init: GL lighting of array draws %s\n", GlMiniGL_GpuLighting() ? "in the vertex shader" : "on the CPU");
+        printf("Host_Init: GL lighting of array draws %s\n",
+               GlMiniGL_GpuLighting() ? "in the vertex shader" : cpu ? "on the CPU" : "by MiniGL");
         WorldRenderer_SetWaterCulling(resident);
     }
     // the world's draws culled in WorldRenderer before their GL calls (features/render-perf). CTW_DRAWCULL=0: off.
@@ -289,9 +329,11 @@ bool Host_Init(const char* title, int w, int h) {
         for (int i = 0; i < 1000; ++i) (void)OS_TimeAccurate();
         printf("Host_Init: frame sections timed, %.1f us a clock read\n", (OS_TimeAccurate() - t0) * 1000.0);
     }
+#ifndef __WARPOS__   // (it is 68k code)
     // CTW_SAMPLE=1: the sampling profiler (src/amiga_sampler.cpp), its samples in T:ctw.samples at the end
     if (const char* e = envOrNull("CTW_SAMPLE"); e && strcmp(e, "0") != 0)
         if (!AmigaSampler_Start((const void*)MiniGLDispatch->GLDrawArrays)) printf("Host_Init: the sampler did not start\n");
+#endif
 
     g_win = (struct Window*)mglGetInputWindowHandle();
     if (!g_win) g_win = (struct Window*)mglGetWindowHandle();
@@ -329,13 +371,25 @@ bool Host_Init(const char* title, int w, int h) {
     return true;
 }
 
+#ifdef __WARPOS__
+// The port's list looked at from here: an empty one's head is its tail. A stale view of it (the 68k writes it past our
+// cache) only delays the message, and every 10th look asks exec anyway.
+static bool mailWaiting(const struct MsgPort* port) {
+    static unsigned looks = 0;
+    const struct Node* head = port->mp_MsgList.lh_Head;
+    return (head && head->ln_Succ) || ++looks % 10 == 0;
+}
+#else
+static bool mailWaiting(const struct MsgPort*) { return true; }
+#endif
+
 bool Host_PumpEvents() {
     if (g_win) {
         float dx = 0, dy = 0;
         struct MsgPort* port = g_win->UserPort;
         if (port) {
             struct IntuiMessage* msg;
-            while ((msg = (struct IntuiMessage*)GetMsg(port)) != nullptr) {
+            while (mailWaiting(port) && (msg = (struct IntuiMessage*)GetMsg(port)) != nullptr) {
                 handleMessage(msg, &dx, &dy);
                 ReplyMsg((struct Message*)msg);   // after reading it; never skip
             }
@@ -354,16 +408,27 @@ bool Host_PumpEvents() {
         g_lastY = y;
         HostInput_SetMouse(x, y, g_focus ? g_buttons : 0);
     }
+#ifdef __WARPOS__
+    // Never Ctrl-C a PowerPC program: a remote session quits this one with  SetEnv CTW_QUIT 1  (looked at once a second)
+    static double nextLook = 0;
+    if (const double now = OS_TimeAccurate(); now >= nextLook) {
+        nextLook = now + 1.0;
+        if (Wos_TakeEnvFlag("CTW_QUIT")) g_quit = true;
+    }
+#else
     if (SetSignal(0, 0) & SIGBREAKF_CTRL_C) {
         SetSignal(0, SIGBREAKF_CTRL_C);
         g_quit = true;
     }
+#endif
     return !g_quit;
 }
 
 // Order: audio, pointer, input messages and IDCMP, the GL bridge, the context, the library.
 void Host_Shutdown() {
+#ifndef __WARPOS__
     AmigaSampler_Stop();
+#endif
     AudioAhi_CloseAll();   // the game never calls Audio_Shutdown on exit
     if (g_win) {
         setPointerHidden(false);                      // ClearPointer while the window exists
@@ -395,6 +460,9 @@ void Host_Shutdown() {
                      heap.systemBytes / 1024, heap.retainedBytes / 1024, heap.systemRefused, heap.largestRefused);
         Model_SetResident(false);   // models freed after this keep their buffer names: the bridge frees the buffers
         GlMiniGL_Shutdown();
+#ifdef __WARPOS__
+        mglUnlockDisplay();
+#endif
         mglDeleteContext();
         g_context = false;
     }
@@ -427,6 +495,7 @@ void Host_SetFullscreen(bool on) {
 void Host_ToggleFullscreen() { Host_SetFullscreen(!g_fullscreen); }
 bool Host_IsVSync() { return g_vsync; }
 void Host_SetVSync(bool on) {
+    if (kWarpOS) return;   // (the top of the file: sync off)
     g_vsync = on;
     if (g_context) mglEnableSync(on ? GL_TRUE : GL_FALSE);
 }
@@ -457,7 +526,16 @@ static void reportSections(double now, unsigned long frames) {
 void OS_ScreenSwapBuffers() {
     const double s0 = OS_TimeAccurate();
     GlMiniGL_Sync();   // (a held-back glBegin block is drawn before the frame goes out)
+#ifdef __WARPOS__
+    if (g_context) {   // the swap works on a locked display only
+        mglSwitchDisplay();
+        mglUnlockDisplay();
+        lockDisplay();
+    }
+    WosAudio_Feed();
+#else
     if (g_context) mglSwitchDisplay();
+#endif
     g_swapTime += OS_TimeAccurate() - s0;
     // every 10 s, the heap and the free fast memory, so a run that runs out of memory shows where it went
     static double nextReport = 10.0, lastReport = 0.0;
@@ -476,6 +554,10 @@ void OS_ScreenSwapBuffers() {
                      "glBegin..End %.1f s (%lu blocks batched, their draws %.1f s), swaps %.1f s\n", now, tTex, tBuf,
                      tDraw, tIm, batched, tImDraw, g_swapTime);
         std::fprintf(stderr, "[%.0f s] the sound mixer (audio thread): %.1f s\n", now, AudioAhi_TakeCallbackSeconds());
+#ifdef __WARPOS__
+        std::fprintf(stderr, "[%.0f s] sound gaps: %lu; time base %lu Hz\n", now, WosAudio_TakeUnderruns(),
+                     (unsigned long)Wos_TimeBaseRate());
+#endif
         g_swapTime = 0;
         GlMiniGL_SiteStats(stderr, now);
         {

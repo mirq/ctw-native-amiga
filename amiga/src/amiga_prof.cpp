@@ -10,6 +10,11 @@
 #include <cstdint>
 #include <time.h>
 #include <vector>
+#ifdef __WARPOS__
+void WosAudio_Feed();   // warpos/wos_audio.cpp: no audio thread there, so loading has to keep the sound going
+#else
+static inline void WosAudio_Feed() {}
+#endif
 
 namespace {
 double nowSec() {
@@ -32,12 +37,25 @@ void report(double now) {
 }
 }  // namespace
 
+// WorldMap::build's name has a size_t in it: unsigned long on the 68k and the PC, unsigned int on WarpOS
+#ifdef __WARPOS__
+#define REAL_WORLDMAP_BUILD \
+    __real__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLj7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh
+#define WRAP_WORLDMAP_BUILD \
+    __wrap__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLj7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh
+#else
+#define REAL_WORLDMAP_BUILD \
+    __real__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh
+#define WRAP_WORLDMAP_BUILD \
+    __wrap__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh
+#endif
+
 extern "C" {
 bool __real__ZN13WorldRenderer6streamEffi(void* self, float x, float y, int budget);
 bool __wrap__ZN13WorldRenderer6streamEffi(void* self, float x, float y, int budget);
-bool __real__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh(
+bool REAL_WORLDMAP_BUILD(
     const void* self, int c, int r, const void* skip, int owner, void* out);
-bool __wrap__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh(
+bool WRAP_WORLDMAP_BUILD(
     const void* self, int c, int r, const void* skip, int owner, void* out);
 bool __real__ZNK3Pak4readEjRSt6vectorIhSaIhEE(const void* self, unsigned id, std::vector<uint8_t>* out);
 bool __wrap__ZNK3Pak4readEjRSt6vectorIhSaIhEE(const void* self, unsigned id, std::vector<uint8_t>* out);
@@ -58,11 +76,11 @@ bool __wrap__ZN13WorldRenderer6streamEffi(void* self, float x, float y, int budg
     return done;
 }
 
-bool __wrap__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh(
+bool WRAP_WORLDMAP_BUILD(
     const void* self, int c, int r, const void* skip, int owner, void* out) {
     const double t0 = nowSec();
     const bool ok =
-        __real__ZNK8WorldMap5buildEiiRKSt3mapISt5arrayIiLm7EEiSt4lessIS2_ESaISt4pairIKS2_iEEEiR14WorldBlockMesh(
+        REAL_WORLDMAP_BUILD(
             self, c, r, skip, owner, out);
     g_tBuild += nowSec() - t0;
     ++g_builds;
@@ -75,6 +93,7 @@ bool __wrap__ZNK3Pak4readEjRSt6vectorIhSaIhEE(const void* self, unsigned id, std
     g_tRead += nowSec() - t0;
     ++g_reads;
     g_readBytes += out ? (unsigned long)out->size() : 0;
+    WosAudio_Feed();
     return ok;
 }
 }

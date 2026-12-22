@@ -43,6 +43,18 @@ void  am_host_sys_free(void *p, size_t bytes);
 #define SYS_FREE(p, n)  am_host_sys_free((p), (n))
 #define TICKS()         0u
 
+#elif defined(__WARPOS__)
+/* WarpOS (warpos/): AllocVecPPC may coordinate with the 68k side, so chunks matter more there. One task allocates: no
+ * locks. Blocks keep the 32-byte alignment newlib's malloc gives there (a cache line). These functions take newlib's
+ * names themselves: no --wrap. */
+#include "../warpos/wos_amiga.h"
+#define AMIGA_MALLOC_ALIGN 32u
+#define LOCK()          ((void)0)
+#define UNLOCK()        ((void)0)
+#define SYS_ALLOC(n)    AllocVecPPC((n), MEMF_ANY, 32)
+#define SYS_FREE(p, n)  ((void)(n), FreeVecPPC(p))
+#define TICKS()         0u
+
 #else
 #include <stabs.h>
 #include <exec/types.h>
@@ -609,6 +621,21 @@ void am_host_reopen(void)
 {
     s_closed = 0;
 }
+
+#elif defined(__WARPOS__)
+
+/* newlib's other entry points: all of them, so its mallocglue.o (AllocVecPPC for every block) stays out of the link. */
+struct _reent;
+void *_malloc_r(struct _reent *r, size_t size)             { (void)r; return allocate(size); }
+void  _free_r(struct _reent *r, void *ptr)                  { (void)r; free(ptr); }
+void *_realloc_r(struct _reent *r, void *ptr, size_t size)  { (void)r; return realloc(ptr, size); }
+void *_calloc_r(struct _reent *r, size_t n, size_t size)    { (void)r; return calloc(n, size); }
+void *memalign(size_t align, size_t size)                   { return align <= 32u ? allocate(size) : NULL; }
+void *_memalign_r(struct _reent *r, size_t align, size_t size) { (void)r; return memalign(align, size); }
+
+/* startupwos.o's _exit runs the static destructors and then the .fini list, {function, priority}, highest first: atexit
+ * and stdio (210) down to the library closes (120). The heap goes after all of them. */
+__asm__(".section .fini,\"a\"\n\t.long amiga_malloc_exit\n\t.long 1\n\t.previous\n");
 
 #else
 

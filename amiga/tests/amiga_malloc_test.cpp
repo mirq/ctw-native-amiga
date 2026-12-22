@@ -122,7 +122,11 @@ int main()
     // newlib's own malloc forwards to _malloc_r, which is wrapped: its blocks are ours too (so the wrap must never
     // hand a pointer to __real_free: it would come back here)
     AmigaMalloc_TakeStats(&st);
+#ifdef __WARPOS__   // (no wraps there: src/amiga_malloc.c is the C library's malloc)
+    char *volatile own = (char *)std::malloc(100);   // volatile: -O2 drops an unused malloc/free pair
+#else
     char *own = (char *)__real_malloc(100);
+#endif
     char *dup = strdup("strdup goes through _malloc_r");
     AmigaMalloc_TakeStats(&st);
     check(st.allocs == 2, "newlib's malloc and strdup land here");

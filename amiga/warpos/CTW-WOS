@@ -1,0 +1,24 @@
+.KEY args/F
+; GTA CTW for WarpOS on the Radeon 9200 (MiniGL's PPC R200 stack).
+; From the game drawer, after a cold boot:  Execute CTW-WOS [args]
+; The log is ctw-wos.log, the run before it ctw-wos.old.
+; Quit it from another Shell with:  SetEnv CTW_QUIT 1   (never Break a PPC program)
+FailAt 21
+Delete ENV:CTW_QUIT QUIET
+; The stack's settings as proven with OpenCMR2 on the same machine. CPEMIT 1:
+; presents fail without it. CPPRESENT 1: wrong colours. A left-over CTILE or
+; LEASE makes presents fail; TCL5/TCL6 smear 3D scenes.
+Delete ENV:MGLPPC_LEASE ENV:MINIGL_CTILE QUIET
+Delete ENV:MGLPPC_TCL6 ENV:MGLPPC_TCL5 QUIET
+SetEnv MGLPPC_CPEMIT 1
+SetEnv MGLPPC_CPPRESENT 0
+SetEnv MGLPPC_HOSTPRI -1
+SetEnv MGLPPC_NOALTIVEC 1
+SetEnv CTW_LOG PROGDIR:ctw-wos.log
+; minigl_ppc.dll starts minigl_ppc_host itself: do not start a second one
+Delete ctw-wos.old QUIET
+If EXISTS ctw-wos.log
+  Rename ctw-wos.log ctw-wos.old
+EndIf
+Stack 1048576
+GTACTW-WOS <args>

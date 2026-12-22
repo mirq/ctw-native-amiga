@@ -47,3 +47,7 @@ void SDL_CloseAudioDevice(SDL_AudioDeviceID) {}
 void SDL_PauseAudioDevice(SDL_AudioDeviceID, int) {}
 void SDL_LockAudioDevice(SDL_AudioDeviceID) {}
 void SDL_UnlockAudioDevice(SDL_AudioDeviceID) {}
+
+#ifdef __WARPOS__
+void WosAudio_Feed() {}   // (warpos/wos_audio.cpp; amiga_prof.cpp calls it while loading)
+#endif
